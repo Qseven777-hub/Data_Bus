@@ -23,6 +23,8 @@ public:
 
   bool open(std::string * error_message);
   void close();
+  // 可与 pull() 并发调用；close() 仍须等待取帧线程退出后执行。
+  void requestStop();
   bool pull(CameraFrame & frame, std::string * error_message);
   bool isOpen() const;
 

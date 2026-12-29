@@ -30,9 +30,10 @@ class ImageRectifier
 {
 public:
   ImageRectifier() = default;
-  explicit ImageRectifier(const RectifierConfig & config);
+  explicit ImageRectifier(const RectifierConfig & config, bool build_maps = true);
 
-  void configure(const RectifierConfig & config);
+  // build_maps=false 只准备 CameraInfo 所需标定数据，不分配 CPU/CUDA 映射。
+  void configure(const RectifierConfig & config, bool build_maps = true);
   bool isConfigured() const;
 
   bool rectify(const cv::Mat & input, cv::Mat & output) const;

@@ -21,9 +21,9 @@ can_chassis:
 
 can_ins:
   enabled: true
-  channel: "can1"               # 实车抓包核准：华测惯导 0x320~0x32E 在 can1 @ 500k (Intel 小端，提供 wz_rad_s)
+  channel: "can1"               # 实车抓包核准：华测惯导 0x320~0x32E 在 can1 @ 500k (Motorola 大端)
   bitrate: 500000
-  protocol: "huace_ins_le"      # Intel 小端字节序 (对应 HuaCe_620.dbc @1 定义；大端车仍用 huace_ins)
+  protocol: "huace_ins"         # Motorola 大端字节序 (2026-12-22 实车抓包确认；小端车仍保留 huace_ins_le)
   leap_seconds: 18.0
   compute_localization: true
   world_origin_utm: [440247.024, 4152337.981, 0.0]   # 5号仓库原点 (Zcm_Flip_Agv/ConfigFile/yaml/base.yaml)

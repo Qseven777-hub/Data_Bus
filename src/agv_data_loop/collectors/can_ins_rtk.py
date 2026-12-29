@@ -496,6 +496,7 @@ class InsRtkCanCollector(BaseCollector):
             "bound": self._reader.bound if self._reader else False,
             "frames_read": self._reader.frames_read if self._reader else 0,
             "kernel_filter_active": self._reader.kernel_filter_active if self._reader else False,
+            "kernel_timestamp_active": self._reader.kernel_timestamp_active if self._reader else False,
             "recording_active": self._recording_active,
             "gnss_unix_ts": self._gnss_unix_ts,
             "last_error": self._reader.last_error if self._reader else "",

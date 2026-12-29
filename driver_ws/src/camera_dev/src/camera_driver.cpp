@@ -1,28 +1,21 @@
 #include "camera_dev/camera_driver.h"
 #include "camera_dev/image_rectifier.h"
 #include "camera_dev/v4l2_cuda_backend.h"
+#include "miivii_sync_timestamp.h"
 
+#include <cmath>
 #include <gst/app/gstappsink.h>
 #include <gst/base/gstbasesink.h>
 #include <gst/gst.h>
+#include <gst/video/video.h>
 
 #include <algorithm>
 #include <cstring>
+#include <cstddef>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
-
-/*
-目前链路：
-videorate -> 10Hz UYVY
--> nvvidconv
--> video/x-raw, width=<target_width>, height=<target_height>, format=BGRx
--> videoconvert
--> video/x-raw, format=BGR
--> appsink
-*/
-
-
 
 namespace camera_dev
 {
@@ -43,6 +36,9 @@ void InitGstOnce()
 CameraDriver::CameraDriver(CameraConfig config)
 : config_(std::move(config))
 {
+  if (config_.backend != "gstreamer") {
+    throw std::invalid_argument("CameraDriver without calibration only supports gstreamer");
+  }
 }
 
 CameraDriver::CameraDriver(
@@ -53,6 +49,8 @@ CameraDriver::CameraDriver(
   if (config_.backend == "v4l2_cuda") {
     v4l2_cuda_backend_ =
       std::make_unique<V4l2CudaBackend>(config_, rectifier_config);
+  } else if (config_.backend != "gstreamer") {
+    throw std::invalid_argument("unsupported camera backend: " + config_.backend);
   }
 }
 
@@ -72,16 +70,30 @@ bool CameraDriver::start(std::string * error_message)
   }
 
   running_.store(true);
-  capture_thread_ = std::thread(&CameraDriver::captureLoop, this);
+  try {
+    capture_thread_ = std::thread(&CameraDriver::captureLoop, this);
+  } catch (const std::exception & e) {
+    running_.store(false);
+    closeDevice();
+    const std::string message = std::string("failed to start camera capture thread: ") + e.what();
+    setLastError(message);
+    if (error_message != nullptr) {
+      *error_message = message;
+    }
+    return false;
+  }
   return true;
 }
 
 void CameraDriver::stop()
 {
-  if (running_.exchange(false)) {
-    if (capture_thread_.joinable()) {
-      capture_thread_.join();
-    }
+  running_.store(false);
+  frame_cv_.notify_all();
+  if (v4l2_cuda_backend_ != nullptr) {
+    v4l2_cuda_backend_->requestStop();
+  }
+  if (capture_thread_.joinable()) {
+    capture_thread_.join();
   }
   closeDevice();
 }
@@ -94,6 +106,11 @@ bool CameraDriver::isRunning() const
 bool CameraDriver::isAlive() const
 {
   return alive_.load();
+}
+
+uint64_t CameraDriver::capturedFrameCount() const
+{
+  return captured_frame_count_.load(std::memory_order_relaxed);
 }
 
 std::string CameraDriver::lastError() const
@@ -133,29 +150,51 @@ bool CameraDriver::getLatestFrame(CameraFrame & frame) const
   return true;
 }
 
+bool CameraDriver::waitForNewFrame(
+  uint64_t last_seq,
+  CameraFrame & frame,
+  std::chrono::milliseconds timeout) const
+{
+  std::unique_lock<std::mutex> lock(frame_mutex_);
+  const bool ready = frame_cv_.wait_for(lock, timeout, [this, last_seq]() {
+    return !running_.load() || (!latest_frame_.image.empty() && latest_frame_.seq != last_seq);
+  });
+  if (!ready || latest_frame_.image.empty() || latest_frame_.seq == last_seq) {
+    return false;
+  }
+  frame = latest_frame_;
+  return true;
+}
+
 void CameraDriver::captureLoop()
 {
   while (running_.load()) {
     CameraFrame frame;
-    if (pullFrame(frame)) {
+    bool captured = false;
+    try {
+      captured = pullFrame(frame);
+    } catch (const std::exception & e) {
+      setLastError(std::string("camera capture failed: ") + e.what());
+    } catch (...) {
+      setLastError("camera capture failed with an unknown exception");
+    }
+    if (captured) {
       alive_.store(true);
       clearLastError();
 
-      CameraFrame stored_frame = frame;
-      if (v4l2_cuda_backend_ != nullptr) {
-        stored_frame.image = std::move(frame.image);
-      } else {
-        stored_frame.image = frame.image.clone();
-      }
       {
         std::lock_guard<std::mutex> lock(frame_mutex_);
-        latest_frame_ = std::move(stored_frame);
+        latest_frame_ = std::move(frame);
       }
+      frame_cv_.notify_all();
+      captured_frame_count_.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
 
-    markFailure();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    alive_.store(false);
+    if (running_.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
   }
 }
 
@@ -181,6 +220,9 @@ bool CameraDriver::openDevice(std::string * error_message)
     return true;
   }
 
+  if (config_.timestamp_mode == "auto" || config_.timestamp_mode == "miivii_sync_out") {
+    detail::MiiviiSyncTimestampProvider::instance().ensureStarted(config_.sync_device);
+  }
   const std::string pipeline = buildPipeline();
   std::cout << "[camera_driver] Opening camera pipeline: " << pipeline << std::endl;
   GError * error = nullptr;
@@ -191,6 +233,11 @@ bool CameraDriver::openDevice(std::string * error_message)
     }
     setLastError(error->message);
     g_error_free(error);
+    // 解析错误可能同时返回部分创建的管线。
+    if (pipeline_element != nullptr) {
+      gst_element_set_state(pipeline_element, GST_STATE_NULL);
+      gst_object_unref(pipeline_element);
+    }
     return false;
   }
 
@@ -219,6 +266,7 @@ bool CameraDriver::openDevice(std::string * error_message)
 
   const GstStateChangeReturn ret = gst_element_set_state(pipeline_element, GST_STATE_PLAYING);
   if (ret == GST_STATE_CHANGE_FAILURE) {
+    gst_element_set_state(pipeline_element, GST_STATE_NULL);
     gst_object_unref(appsink);
     gst_object_unref(pipeline_element);
     if (error_message != nullptr) {
@@ -288,70 +336,88 @@ bool CameraDriver::pullFrame(CameraFrame & frame)
     gst_object_ref(appsink);
   }
 
-  GstSample * sample = gst_app_sink_try_pull_sample(
-    GST_APP_SINK(appsink),
-    static_cast<guint64>(std::max(1, config_.pull_timeout_ms)) * GST_MSECOND);
+  std::unique_ptr<GstSample, decltype(&gst_sample_unref)> sample(
+    gst_app_sink_try_pull_sample(
+      GST_APP_SINK(appsink),
+      static_cast<guint64>(std::max(1, config_.pull_timeout_ms)) * GST_MSECOND),
+    gst_sample_unref);
   gst_object_unref(appsink);
 
-  if (sample == nullptr) {
+  if (!sample) {
     std::string pipeline_error;
     if (pollPipelineError(&pipeline_error)) {
       closeDevice();
+    } else {
+      setLastError("camera frame timeout");
     }
     return false;
   }
 
-  GstBuffer * buffer = gst_sample_get_buffer(sample);
-  GstCaps * caps = gst_sample_get_caps(sample);
+  GstBuffer * buffer = gst_sample_get_buffer(sample.get());
+  GstCaps * caps = gst_sample_get_caps(sample.get());
   if (buffer == nullptr || caps == nullptr) {
     setLastError("camera sample missing buffer or caps");
-    gst_sample_unref(sample);
     return false;
   }
 
-  GstStructure * structure = gst_caps_get_structure(caps, 0);
-  int width = 0;
-  int height = 0;
-  if (!gst_structure_get_int(structure, "width", &width) ||
-    !gst_structure_get_int(structure, "height", &height))
+  GstVideoInfo info;
+  gst_video_info_init(&info);
+  if (!gst_video_info_from_caps(&info, caps) ||
+    GST_VIDEO_INFO_FORMAT(&info) != GST_VIDEO_FORMAT_BGR)
   {
-    setLastError("camera sample caps missing width or height");
-    gst_sample_unref(sample);
+    setLastError("camera sample must contain packed BGR video");
     return false;
   }
 
-  GstMapInfo map_info;
-  if (!gst_buffer_map(buffer, &map_info, GST_MAP_READ)) {
-    setLastError("failed to map camera buffer");
-    gst_sample_unref(sample);
+  GstVideoFrame video_frame {};
+  if (!gst_video_frame_map(&video_frame, &info, buffer, GST_MAP_READ)) {
+    setLastError("failed to map camera video frame");
     return false;
   }
-
-  constexpr int kChannels = 3;
-  const size_t expected_size =
-    static_cast<size_t>(width) * static_cast<size_t>(height) * kChannels;
-  if (map_info.size < expected_size) {
-    setLastError("camera buffer smaller than expected BGR image size");
-    gst_buffer_unmap(buffer, &map_info);
-    gst_sample_unref(sample);
-    return false;
-  }
-
-  if (frame_buffer_.empty() || frame_buffer_.cols != width ||
-    frame_buffer_.rows != height || frame_buffer_.type() != CV_8UC3)
+  // 即使 OpenCV 分配抛异常，也先解除映射，再释放 sample。
+  std::unique_ptr<GstVideoFrame, decltype(&gst_video_frame_unmap)> mapped_frame(
+    &video_frame, gst_video_frame_unmap);
+  const int width = GST_VIDEO_FRAME_WIDTH(&video_frame);
+  const int height = GST_VIDEO_FRAME_HEIGHT(&video_frame);
+  const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&video_frame, 0);
+  const auto * data = static_cast<const unsigned char *>(
+    GST_VIDEO_FRAME_PLANE_DATA(&video_frame, 0));
+  const size_t row_bytes = static_cast<size_t>(width) * 3;
+  const int64_t stride_bytes = stride < 0 ? -static_cast<int64_t>(stride) : stride;
+  if (width <= 0 || height <= 0 || data == nullptr ||
+    static_cast<uint64_t>(stride_bytes) < row_bytes)
   {
-    frame_buffer_ = cv::Mat(height, width, CV_8UC3);
+    setLastError("camera sample has invalid BGR dimensions or row stride");
+    return false;
   }
 
-  std::memcpy(frame_buffer_.data, map_info.data, expected_size);
-  gst_buffer_unmap(buffer, &map_info);
-  gst_sample_unref(sample);
+  // 每帧独立持有像素内存；下一次取图不会覆盖已经交给发布线程的图像。
+  cv::Mat image(height, width, CV_8UC3);
+  for (int row = 0; row < height; ++row) {
+    std::memcpy(
+      image.ptr(row), data + static_cast<std::ptrdiff_t>(row) * stride, row_bytes);
+  }
 
   frame.device_id = config_.device_id;
   frame.seq = ++latest_frame_seq_;
   frame.steady_stamp = std::chrono::steady_clock::now();
-  frame.system_stamp = std::chrono::system_clock::now();
-  frame.image = frame_buffer_;
+  if (config_.timestamp_mode == "auto" || config_.timestamp_mode == "miivii_sync_out") {
+    const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto sync_res = detail::MiiviiSyncTimestampProvider::instance().resolve(
+      config_.sync_device,
+      config_.device_id,
+      now_ns,
+      static_cast<int64_t>(std::llround(config_.sync_min_delay_ms * 1e6)),
+      static_cast<int64_t>(std::llround(config_.sync_max_delay_ms * 1e6)),
+      static_cast<int64_t>(std::llround(config_.sync_offset_ms * 1e6)),
+      config_.source_fps);
+    frame.system_stamp = detail::SystemTimeFromNs(sync_res.timestamp_ns);
+  } else {
+    frame.system_stamp = std::chrono::system_clock::now();
+  }
+  frame.image = std::move(image);
+  frame.rectified = false;
   return true;
 }
 
@@ -444,11 +510,6 @@ std::string CameraDriver::buildPipeline() const
   return pipeline.str();
 }
 
-void CameraDriver::markFailure()
-{
-  alive_.store(false);
-}
-
 void CameraDriver::setLastError(const std::string & error_message)
 {
   std::lock_guard<std::mutex> lock(error_mutex_);
@@ -459,76 +520,6 @@ void CameraDriver::clearLastError()
 {
   std::lock_guard<std::mutex> lock(error_mutex_);
   last_error_.clear();
-}
-
-MultiCameraDriver::MultiCameraDriver(std::vector<CameraConfig> configs)
-{
-  cameras_.reserve(configs.size());
-  for (auto & config : configs) {
-    cameras_.push_back(std::make_unique<CameraDriver>(std::move(config)));
-  }
-}
-
-MultiCameraDriver::~MultiCameraDriver()
-{
-  stopAll();
-}
-
-bool MultiCameraDriver::startAll(std::vector<std::string> * error_messages)
-{
-  bool all_started = true;
-  if (error_messages != nullptr) {
-    error_messages->clear();
-    error_messages->reserve(cameras_.size());
-  }
-
-  for (auto & camera : cameras_) {
-    std::string error_message;
-    const bool started = camera->start(&error_message);
-    all_started = all_started && started;
-    if (error_messages != nullptr) {
-      error_messages->push_back(error_message);
-    }
-  }
-
-  return all_started;
-}
-
-void MultiCameraDriver::stopAll()
-{
-  for (auto & camera : cameras_) {
-    camera->stop();
-  }
-}
-
-size_t MultiCameraDriver::cameraCount() const
-{
-  return cameras_.size();
-}
-
-CameraDriver * MultiCameraDriver::camera(size_t index)
-{
-  if (index >= cameras_.size()) {
-    return nullptr;
-  }
-  return cameras_[index].get();
-}
-
-const CameraDriver * MultiCameraDriver::camera(size_t index) const
-{
-  if (index >= cameras_.size()) {
-    return nullptr;
-  }
-  return cameras_[index].get();
-}
-
-bool MultiCameraDriver::getLatestFrame(size_t index, CameraFrame & frame) const
-{
-  const CameraDriver * selected_camera = camera(index);
-  if (selected_camera == nullptr) {
-    return false;
-  }
-  return selected_camera->getLatestFrame(frame);
 }
 
 }  // namespace camera_dev

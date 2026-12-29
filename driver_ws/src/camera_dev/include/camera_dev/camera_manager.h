@@ -5,6 +5,8 @@
 #include "camera_dev/camera_driver.h"
 #include "camera_dev/image_rectifier.h"
 
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,9 +35,15 @@ public:
   const ImageRectifier * rectifier(int camera_id) const;
 
   bool isAlive(int camera_id) const;
+  uint64_t capturedFrameCount(int camera_id) const;
   std::string lastError(int camera_id) const;
   bool getLatestFrame(int camera_id, CameraFrame & frame) const;
   bool getLatestFrame(const std::string & camera_name, CameraFrame & frame) const;
+  bool waitForNewFrame(
+    int camera_id,
+    uint64_t last_seq,
+    CameraFrame & frame,
+    std::chrono::milliseconds timeout) const;
   bool getRectifiedFrame(int camera_id, CameraFrame & frame) const;
   bool getRectifiedFrame(const std::string & camera_name, CameraFrame & frame) const;
 
@@ -47,7 +55,6 @@ private:
   Runtime * findByName(const std::string & camera_name);
   const Runtime * findByName(const std::string & camera_name) const;
 
-  std::string config_file_;
   std::vector<CameraPipelineConfig> configs_;
   std::vector<std::unique_ptr<Runtime>> runtimes_;
 };

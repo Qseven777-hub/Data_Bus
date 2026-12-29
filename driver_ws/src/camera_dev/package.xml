@@ -2,7 +2,7 @@
 <package format="3">
   <name>camera_dev</name>
   <version>0.0.1</version>
-  <description>The camera_dev package</description>
+  <description>Multi-camera capture, rectification and ROS 2 publishing for Jetson.</description>
 
   <maintainer email="jkroly@tju.edu.cn">Jkroly</maintainer>
   <license>BSD</license>
@@ -11,21 +11,15 @@
 
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>
-  <depend>image_transport</depend>
+  <depend>std_msgs</depend>
   <depend>cv_bridge</depend>
   <depend>ament_index_cpp</depend>
   <depend>yaml_cpp_vendor</depend>
-  
-  <!-- 共享内存支持 -->
-  <!-- <depend>rosidl_default_generators</depend>
-  <depend>rmw_implementation</depend>
-  <depend>rcutils</depend> -->
   
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 
   <export>
-    <!-- 组件化节点注册 -->
     <build_type>ament_cmake</build_type>
   </export>
 </package>

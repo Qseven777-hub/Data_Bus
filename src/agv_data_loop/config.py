@@ -85,6 +85,7 @@ class AlignmentConfig:
     lidar_dtype: str = "float16"    # "float16" (default training) | "float32" (SLAM mapping)
     enable_raw_streams: bool = True
     enable_raw_can: bool = True     # Lossless unfiltered SocketCAN frame sidecar (data.zarr/raw_can)
+    interpolate_states: bool = True # Bracketing linear/circular interpolation for CAN/INS states (<1ms)
 
 
 @dataclass

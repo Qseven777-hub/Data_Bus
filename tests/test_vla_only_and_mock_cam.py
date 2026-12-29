@@ -45,7 +45,7 @@ class TestMockBlackCameraAndVlaOnlyMode(unittest.TestCase):
         self.assertEqual(cfg.can_chassis.protocol, "jiabao_new")
         self.assertEqual(cfg.can_ins.channel, "can1")
         self.assertEqual(cfg.can_ins.bitrate, 500000)
-        self.assertEqual(cfg.can_ins.protocol, "huace_ins_le")
+        self.assertEqual(cfg.can_ins.protocol, "huace_ins")
         self.assertEqual([c.name for c in cfg.enabled_cameras()], ["front_cam", "left_cam", "right_cam"])
         self.assertTrue(all(c.source == "mock_black" for c in cfg.enabled_cameras()))
         self.assertEqual([l.name for l in cfg.enabled_lidars()], ["front_lidar", "left_lidar", "right_lidar"])

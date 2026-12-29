@@ -181,6 +181,8 @@ class ActiveEpisodeRecorder:
             interval_s=kf_interval,
         )
         self._sensor_offsets_ms: Dict[str, List[float]] = {}
+        self._sensor_interp_counts: Dict[str, int] = {}
+        self._sensor_bracket_spans_ms: Dict[str, List[float]] = {}
         self._anchor_counts: Dict[str, int] = {}
 
     @property
@@ -242,6 +244,9 @@ class ActiveEpisodeRecorder:
         for sname, sval in frame.sensors.items():
             if sval.status != "skip":
                 self._sensor_offsets_ms.setdefault(sname, []).append(float(sval.offset_ms))
+                if sval.interpolated:
+                    self._sensor_interp_counts[sname] = self._sensor_interp_counts.get(sname, 0) + 1
+                    self._sensor_bracket_spans_ms.setdefault(sname, []).append(float(sval.bracket_span_ms))
 
         state_vecs: Dict[str, Optional[np.ndarray]] = {}
         drive_mode = -1
@@ -369,13 +374,20 @@ class ActiveEpisodeRecorder:
                 continue
             arr = np.asarray(vals, dtype=np.float64)
             abs_arr = np.abs(arr)
-            alignment_offset_ms[sname] = {
+            entry: Dict[str, Any] = {
                 "n": int(len(arr)),
                 "mean_ms": round(float(arr.mean()), 3),
                 "p50_ms": round(float(np.median(arr)), 3),
                 "abs_p95_ms": round(float(np.percentile(abs_arr, 95)), 3),
                 "abs_max_ms": round(float(abs_arr.max()), 3),
+                "interpolated_n": int(self._sensor_interp_counts.get(sname, 0)),
             }
+            spans = self._sensor_bracket_spans_ms.get(sname)
+            if spans:
+                span_arr = np.asarray(spans, dtype=np.float64)
+                entry["bracket_span_p50_ms"] = round(float(np.median(span_arr)), 3)
+                entry["bracket_span_p95_ms"] = round(float(np.percentile(span_arr, 95)), 3)
+            alignment_offset_ms[sname] = entry
 
         metadata = {
             "schema_version": "agv_data_loop_v1",

@@ -177,6 +177,7 @@ class RawCanSidecarCollector(BaseCollector):
                     "protocol": str(spec.get("protocol", "")),
                     "bound": bool(rdr.bound) if rdr is not None else False,
                     "kernel_filter_active": False,
+                    "kernel_timestamp_active": bool(rdr.kernel_timestamp_active) if rdr is not None else False,
                     "frames_captured": int(self._frames_captured.get(ch, 0)),
                     "dropped_overflow": int(bstats["dropped_overflow"]),
                     "last_error": str(rdr.last_error) if rdr is not None else "",

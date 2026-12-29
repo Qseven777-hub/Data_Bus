@@ -4,7 +4,6 @@
 #include "camera_dev/camera_driver.h"
 #include "camera_dev/image_rectifier.h"
 
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -19,28 +18,14 @@ struct CameraPipelineConfig
   std::string camera_info_topic;
   int algorithm_hz = 10;
   bool debug_mode = false;
+  // 去畸变后、ROS 发布前的缩放尺寸；与 target 相同时不缩放。
+  int publish_width = 0;
+  int publish_height = 0;
   CameraConfig driver_config;
   RectifierConfig rectifier_config;
 };
 
 std::vector<CameraPipelineConfig> LoadCameraPipelineConfigs(const std::string & config_file);
-CameraPipelineConfig LoadCameraPipelineConfigById(const std::string & config_file, int camera_id);
-CameraPipelineConfig LoadCameraPipelineConfigByName(
-  const std::string & config_file,
-  const std::string & camera_name);
-
-std::unique_ptr<CameraDriver> CreateCameraDriverFromYaml(
-  const std::string & config_file,
-  int camera_id);
-std::unique_ptr<CameraDriver> CreateCameraDriverFromYaml(
-  const std::string & config_file,
-  const std::string & camera_name);
-std::unique_ptr<ImageRectifier> CreateImageRectifierFromYaml(
-  const std::string & config_file,
-  int camera_id);
-std::unique_ptr<ImageRectifier> CreateImageRectifierFromYaml(
-  const std::string & config_file,
-  const std::string & camera_name);
 
 }  // namespace camera_dev
 

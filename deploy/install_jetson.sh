@@ -8,6 +8,7 @@ set -euo pipefail
 #   bash deploy/install_jetson.sh --profile clamp_oldcar                  # 旧车域控安装
 #   bash deploy/install_jetson.sh --profile clamp_newcar --enable-service # 同时开启开机后台自启
 #   bash deploy/install_jetson.sh --profile clamp_newcar --build-drivers  # 同时编译内置相机/雷达驱动
+#   bash deploy/install_jetson.sh --profile clamp_oldcar --enable-do0-1pps # 启用 DO0->SYNC_IN_A 1PPS 锁相服务
 # ============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +18,7 @@ PROFILE="clamp_newcar"
 ENABLE_SERVICE=0
 BUILD_DRIVERS=0
 SETUP_SUDOERS=1
+ENABLE_DO0_1PPS=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -34,6 +36,10 @@ while [ $# -gt 0 ]; do
             ;;
         --build-drivers)
             BUILD_DRIVERS=1
+            shift
+            ;;
+        --enable-do0-1pps)
+            ENABLE_DO0_1PPS=1
             shift
             ;;
         --no-sudoers)
@@ -136,6 +142,11 @@ elif pgrep -f "agv_data_loop\.app\.cli" >/dev/null 2>&1; then
 else
     echo "  [提示] 如需随域控开机自动后台运行，可执行:"
     echo "         sudo cp ${RENDERED_SERVICE} /etc/systemd/system/agv-data-loop.service && sudo systemctl daemon-reload && sudo systemctl enable --now agv-data-loop"
+fi
+
+if [ "${ENABLE_DO0_1PPS}" -eq 1 ]; then
+    echo "[扩展] 安装并启用 MiiVii DO0 1PPS 相机锁相服务..."
+    bash "${SCRIPT_DIR}/install_do0_1pps.sh"
 fi
 
 echo "===================================================================="

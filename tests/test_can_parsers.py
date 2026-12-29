@@ -18,10 +18,14 @@ from agv_data_loop.collectors.can_chassis import (
 from agv_data_loop.collectors.can_ins_rtk import InsRtkCanCollector, encode_huace_frames, wgs84_to_utm
 from agv_data_loop.collectors.can_utils import (
     DbcRuleSet,
+    SCM_TIMESTAMPNS,
     extract_bits_be_sint,
     extract_bits_be_uint,
+    extract_cmsg_timestamp_s,
     pack_bits_be,
 )
+import socket
+import struct
 from agv_data_loop.config import CanChassisConfig, CanInsConfig
 from agv_data_loop.core.ring_buffer import SensorRingBuffer
 
@@ -369,6 +373,21 @@ BO_ 513 CHASSIS_TEST: 8 VCU
             decoded = rules.decode_frame(513, frames[0][1])
             self.assertAlmostEqual(decoded["steering_deg"], 23.45, places=2)
             self.assertAlmostEqual(decoded["speed_mps"], 1.80, places=3)
+
+    def test_extract_cmsg_timestamp_s(self) -> None:
+        sec, nsec = 1797940000, 123456789
+        raw = struct.pack("ll", sec, nsec)
+        anc = [(socket.SOL_SOCKET, SCM_TIMESTAMPNS, raw)]
+        ts = extract_cmsg_timestamp_s(anc)
+        self.assertIsNotNone(ts)
+        assert ts is not None
+        self.assertAlmostEqual(ts, sec + nsec * 1e-9, places=7)
+
+        # Invalid/unrelated ancdata returns None safely
+        self.assertIsNone(extract_cmsg_timestamp_s([]))
+        self.assertIsNone(extract_cmsg_timestamp_s([(socket.SOL_SOCKET, SCM_TIMESTAMPNS, struct.pack("ll", 0, 500))]))
+        self.assertIsNone(extract_cmsg_timestamp_s([(socket.SOL_SOCKET, SCM_TIMESTAMPNS, struct.pack("ll", sec, 1_500_000_000))]))
+        self.assertIsNone(extract_cmsg_timestamp_s([(socket.SOL_SOCKET, SCM_TIMESTAMPNS, b"\x00\x01")]))
 
 
 if __name__ == "__main__":

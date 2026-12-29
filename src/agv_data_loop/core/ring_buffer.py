@@ -126,6 +126,32 @@ class SensorRingBuffer:
                     best_diff = diff
             return best
 
+    def find_bracketing(
+        self,
+        target_t: float,
+        max_gap_s: float,
+    ) -> Optional[Tuple[BufferSample, BufferSample]]:
+        """Return tightest `(left, right)` samples bracketing `target_t` within `max_gap_s`."""
+        with self._lock:
+            if not self._samples:
+                return None
+            left: Optional[BufferSample] = None
+            right: Optional[BufferSample] = None
+            for s in reversed(self._samples):
+                ts = s.timestamp
+                if abs(ts - target_t) <= 1e-12:
+                    return (s, s)
+                if ts > target_t:
+                    right = s
+                else:
+                    left = s
+                    break
+            if left is None or right is None:
+                return None
+            if (right.timestamp - left.timestamp) <= float(max_gap_s) + 1e-12:
+                return (left, right)
+            return None
+
     def health_snapshot(self, now: Optional[float] = None, stale_after_s: float = 2.0) -> Dict[str, Any]:
         cur = now if now is not None else time.time()
         with self._lock:

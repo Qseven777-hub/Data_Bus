@@ -20,6 +20,20 @@ CAN_EFF_MASK = 0x1FFFFFFF
 CAN_ERR_FLAG = 0x20000000
 CAN_RTR_FLAG = 0x40000000
 CAN_EFF_FLAG = 0x80000000
+SO_TIMESTAMPNS = getattr(socket, "SO_TIMESTAMPNS", 35)
+SCM_TIMESTAMPNS = getattr(socket, "SCM_TIMESTAMPNS", SO_TIMESTAMPNS)
+_TIMESPEC_FMT = "ll"
+_TIMESPEC_SIZE = struct.calcsize(_TIMESPEC_FMT)
+
+
+def extract_cmsg_timestamp_s(ancdata: Iterable[Tuple[int, int, bytes]]) -> Optional[float]:
+    """Extract Linux kernel `SO_TIMESTAMPNS` (CLOCK_REALTIME) timestamp from `recvmsg` ancdata."""
+    for level, ctype, cdata in ancdata:
+        if level == socket.SOL_SOCKET and ctype == SCM_TIMESTAMPNS and len(cdata) >= _TIMESPEC_SIZE:
+            sec, nsec = struct.unpack(_TIMESPEC_FMT, cdata[:_TIMESPEC_SIZE])
+            if sec > 1_000_000_000 and 0 <= nsec < 1_000_000_000:
+                return float(sec) + float(nsec) * 1e-9
+    return None
 
 
 def build_can_raw_filters(can_ids: Iterable[int]) -> bytes:
@@ -194,6 +208,7 @@ class SocketCanReader:
         self.bound: bool = False
         self.frames_read: int = 0
         self.kernel_filter_active: bool = False
+        self.kernel_timestamp_active: bool = False
         self.last_error: str = ""
 
     @staticmethod
@@ -229,6 +244,20 @@ class SocketCanReader:
             try:
                 sock = socket.socket(af_can, socket.SOCK_RAW, can_raw)
                 sock.settimeout(0.25)
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 * 1024 * 1024)
+                except OSError:
+                    pass
+                self.kernel_timestamp_active = False
+                cmsg_space = 0
+                if hasattr(sock, "recvmsg") and hasattr(socket, "CMSG_SPACE"):
+                    try:
+                        sock.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
+                        cmsg_space = socket.CMSG_SPACE(_TIMESPEC_SIZE)
+                        self.kernel_timestamp_active = True
+                    except OSError:
+                        self.kernel_timestamp_active = False
+                        cmsg_space = 0
                 self.kernel_filter_active = False
                 if self.can_ids and hasattr(socket, "SOL_CAN_RAW") and hasattr(socket, "CAN_RAW_FILTER"):
                     try:
@@ -243,12 +272,19 @@ class SocketCanReader:
                 self.last_error = ""
 
                 while not self._stop_evt.is_set():
+                    recv_ts: Optional[float] = None
                     try:
-                        pkt = sock.recv(CAN_FRAME_SIZE)
+                        if self.kernel_timestamp_active and cmsg_space > 0:
+                            pkt, ancdata, _flags, _addr = sock.recvmsg(CAN_FRAME_SIZE, cmsg_space)
+                            recv_ts = extract_cmsg_timestamp_s(ancdata)
+                        else:
+                            pkt = sock.recv(CAN_FRAME_SIZE)
                     except socket.timeout:
                         continue
                     if len(pkt) < CAN_FRAME_SIZE:
                         continue
+                    if recv_ts is None:
+                        recv_ts = time.time()
                     raw_id, dlc, payload = struct.unpack(CAN_FRAME_FMT, pkt[:CAN_FRAME_SIZE])
                     if raw_id & (CAN_ERR_FLAG | CAN_RTR_FLAG):
                         continue
@@ -258,7 +294,7 @@ class SocketCanReader:
                         can_id = raw_id & CAN_SFF_MASK
                     dlc = min(8, max(0, int(dlc)))
                     self.frames_read += 1
-                    self.on_frame(can_id, payload[:dlc], time.time())
+                    self.on_frame(can_id, payload[:dlc], recv_ts)
             except Exception as exc:
                 self.bound = False
                 self.last_error = f"{type(exc).__name__}: {exc}"
@@ -270,3 +306,4 @@ class SocketCanReader:
                     except Exception:
                         pass
                 self.bound = False
+                self.kernel_timestamp_active = False

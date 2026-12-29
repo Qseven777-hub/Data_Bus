@@ -3,18 +3,34 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <iostream>
+#include <cmath>
+#include <stdexcept>
 
 namespace camera_dev
 {
 
-ImageRectifier::ImageRectifier(const RectifierConfig & config)
+ImageRectifier::ImageRectifier(const RectifierConfig & config, bool build_maps)
 {
-  configure(config);
+  configure(config, build_maps);
 }
 
-void ImageRectifier::configure(const RectifierConfig & config)
+void ImageRectifier::configure(const RectifierConfig & config, bool build_maps)
 {
+  configured_ = false;
+  gpu_available_ = false;
+  rectification_map1_.release();
+  rectification_map2_.release();
+  d_map1_.release();
+  d_map2_.release();
+  d_input_.release();
+  d_output_.release();
   config_ = config;
+  if (config_.source_width <= 0 || config_.source_height <= 0 ||
+    !std::isfinite(config_.fx) || !std::isfinite(config_.fy) ||
+    config_.fx <= 0.0 || config_.fy <= 0.0)
+  {
+    throw std::invalid_argument("invalid rectifier source dimensions or focal lengths");
+  }
   if (config_.target_width <= 0) {
     config_.target_width = config_.source_width;
   }
@@ -39,6 +55,11 @@ void ImageRectifier::configure(const RectifierConfig & config)
   distortion_coeffs_.at<double>(2, 0) = config_.p1;
   distortion_coeffs_.at<double>(3, 0) = config_.p2;
   distortion_coeffs_.at<double>(4, 0) = config_.k3;
+
+  if (!build_maps) {
+    configured_ = true;
+    return;
+  }
 
   const cv::Size image_size(config_.target_width, config_.target_height);
   // Use CV_32FC1 so the same maps work for both CPU and CUDA remap.
@@ -84,7 +105,7 @@ bool ImageRectifier::isConfigured() const
 
 bool ImageRectifier::rectify(const cv::Mat & input, cv::Mat & output) const
 {
-  if (!configured_ || input.empty()) {
+  if (!configured_ || rectification_map1_.empty() || input.empty()) {
     return false;
   }
 

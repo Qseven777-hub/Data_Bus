@@ -31,6 +31,11 @@ from agv_data_loop.collectors.can_chassis import ChassisCanCollector
 from agv_data_loop.collectors.can_ins_rtk import InsRtkCanCollector
 from agv_data_loop.collectors.can_utils import CAN_EFF_FLAG, CAN_EFF_MASK
 from agv_data_loop.config import CanChassisConfig, CanInsConfig, load_config
+from agv_data_loop.core.aligner import (
+    DEFAULT_STATE_INTERP_SPECS,
+    InterpolationSpec,
+    interpolate_state_payload,
+)
 from agv_data_loop.core.context_tracker import DrivingContextTracker
 from agv_data_loop.core.ring_buffer import SensorRingBuffer
 from agv_data_loop.core.validator import validate_episode
@@ -144,8 +149,9 @@ def _align_series_to_slots(
     tolerance_s: float,
     allow_hold: bool = True,
     max_hold_s: Optional[float] = None,
+    interp_spec: Optional[InterpolationSpec] = None,
 ) -> Tuple[List[Any], Dict[str, int]]:
-    """Offline equivalent of `MultiSensorAligner` matching samples to master timestamps."""
+    """Offline equivalent of `MultiSensorAligner` matching/interpolating samples to master timestamps."""
     t_len = len(slot_ts)
     if t_len == 0:
         return [], {"new": 0, "hold": 0, "skip": 0}
@@ -162,8 +168,32 @@ def _align_series_to_slots(
 
     for t in range(t_len):
         st = float(slot_ts[t])
-        # Find nearest sample around st within tolerance_s
         pos = int(np.searchsorted(s_ts, st, side="left"))
+
+        if interp_spec is not None:
+            left_idx = pos - 1
+            right_idx = pos
+            if pos < n_s and abs(float(s_ts[pos]) - st) <= 1e-12:
+                left_idx = pos
+                right_idx = pos
+            if 0 <= left_idx < n_s and 0 <= right_idx < n_s:
+                tl = float(s_ts[left_idx])
+                tr = float(s_ts[right_idx])
+                span = tr - tl
+                if span <= interp_spec.max_gap_s + 1e-12:
+                    alpha = 0.0 if span <= 1e-12 else min(1.0, max(0.0, (st - tl) / span))
+                    interp_val, did_interp = interpolate_state_payload(
+                        sample_vals[left_idx], sample_vals[right_idx], alpha, interp_spec
+                    )
+                    chosen_idx = left_idx if alpha <= 0.5 else right_idx
+                    last_consumed_idx = max(last_consumed_idx, chosen_idx)
+                    last_val = interp_val
+                    last_val_ts = st if did_interp else float(s_ts[chosen_idx])
+                    out.append(interp_val)
+                    stats["new"] += 1
+                    continue
+
+        # Fallback: nearest sample around st within tolerance_s
         best_idx = -1
         best_dt = float("inf")
         for cand in (pos - 1, pos):
@@ -348,7 +378,13 @@ def redecode_episode(
         )
         max_hold = 0.35 if sname == "action_cmd" else None
         aligned_vals, st_counts = _align_series_to_slots(
-            slot_ts, s_ts, s_vals, tolerance_s=tol_s, allow_hold=True, max_hold_s=max_hold
+            slot_ts,
+            s_ts,
+            s_vals,
+            tolerance_s=tol_s,
+            allow_hold=True,
+            max_hold_s=max_hold,
+            interp_spec=DEFAULT_STATE_INTERP_SPECS.get(sname),
         )
         align_stats[sname] = st_counts
 

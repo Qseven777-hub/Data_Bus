@@ -1,0 +1,15 @@
+[Unit]
+Description=MiiVii DO0 1PPS Generator from CLOCK_REALTIME to SYNC_IN_A (R5 Phase Lock)
+After=sync_auto.service chrony.service
+Wants=chrony.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/miivii_do0_1pps --gpio-value /dev/gpio/do0/value --sync-config /dev/miivii-sync-config --pulse-ms 50 --lead-us 95 --spin-us 300 --rt-prio 80 --sync-auto-delay-s 6
+Nice=-20
+LimitMEMLOCK=infinity
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

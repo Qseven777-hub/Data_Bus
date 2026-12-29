@@ -32,7 +32,7 @@ from ..config import (
     find_project_root,
 )
 from ..uploader.manager import UploadManager
-from .aligner import MultiSensorAligner
+from .aligner import DEFAULT_STATE_INTERP_SPECS, MultiSensorAligner
 from .episode_manager import ActiveEpisodeRecorder
 from .png_utils import encode_rgb_to_jpeg, encode_rgb_to_png, resize_rgb_nearest
 from .ring_buffer import SensorRingBuffer
@@ -220,12 +220,21 @@ class DataLoopEngine:
         )
 
     def _register_aligner_sensors(self) -> None:
+        use_interp = bool(self.cfg.alignment.interpolate_states)
         if "chassis" in self.buffers:
             self.aligner.register_sensor(
-                "chassis", self.buffers["chassis"], self.cfg.can_chassis.tolerance_ms, allow_hold=True
+                "chassis",
+                self.buffers["chassis"],
+                self.cfg.can_chassis.tolerance_ms,
+                allow_hold=True,
+                interp_spec=DEFAULT_STATE_INTERP_SPECS["chassis"] if use_interp else None,
             )
             self.aligner.register_sensor(
-                "arm", self.buffers["arm"], self.cfg.can_chassis.tolerance_ms, allow_hold=True
+                "arm",
+                self.buffers["arm"],
+                self.cfg.can_chassis.tolerance_ms,
+                allow_hold=True,
+                interp_spec=DEFAULT_STATE_INTERP_SPECS["arm"] if use_interp else None,
             )
         if "action_cmd" in self.buffers:
             self.aligner.register_sensor(
@@ -234,17 +243,30 @@ class DataLoopEngine:
                 self.cfg.can_chassis.tolerance_ms,
                 allow_hold=True,
                 max_hold_s=0.35,
+                interp_spec=DEFAULT_STATE_INTERP_SPECS["action_cmd"] if use_interp else None,
             )
         if "imu" in self.buffers:
             self.aligner.register_sensor(
-                "imu", self.buffers["imu"], self.cfg.can_ins.tolerance_ms, allow_hold=True
+                "imu",
+                self.buffers["imu"],
+                self.cfg.can_ins.tolerance_ms,
+                allow_hold=True,
+                interp_spec=DEFAULT_STATE_INTERP_SPECS["imu"] if use_interp else None,
             )
             self.aligner.register_sensor(
-                "rtk", self.buffers["rtk"], self.cfg.can_ins.tolerance_ms, allow_hold=True
+                "rtk",
+                self.buffers["rtk"],
+                self.cfg.can_ins.tolerance_ms,
+                allow_hold=True,
+                interp_spec=DEFAULT_STATE_INTERP_SPECS["rtk"] if use_interp else None,
             )
         if "localization" in self.buffers:
             self.aligner.register_sensor(
-                "localization", self.buffers["localization"], self.cfg.can_ins.tolerance_ms, allow_hold=True
+                "localization",
+                self.buffers["localization"],
+                self.cfg.can_ins.tolerance_ms,
+                allow_hold=True,
+                interp_spec=DEFAULT_STATE_INTERP_SPECS["localization"] if use_interp else None,
             )
         for cam in self.cfg.enabled_cameras():
             self.aligner.register_sensor(
@@ -509,6 +531,37 @@ class DataLoopEngine:
                 wait_s = min(poll_interval, next_fallback - now_mono)
                 self._stop_evt.wait(max(0.001, wait_s))
                 continue
+
+            # 若主传感器先于 CAN/INS 右边界到达（正常 V4L2 有 ~35ms 读出延迟通常无需等待），
+            # 最多微等至 (master_ts + 45ms) 凑齐右边界样本以达成 ~100% 亚毫秒区间插值。
+            if (
+                master_ready
+                and self.cfg.alignment.interpolate_states
+                and not self.cfg.simulation_mode
+                and m_sample is not None
+            ):
+                target_slot_t = m_sample.timestamp
+                age_s = time.time() - target_slot_t
+                wait_budget_s = min(0.022, 0.045 - age_s)
+                if wait_budget_s > 0.001:
+                    deadline_mono = time.monotonic() + wait_budget_s
+                    interp_names = [
+                        n for n in ("chassis", "arm", "action_cmd", "imu", "rtk", "localization")
+                        if n in self.buffers
+                    ]
+                    while not self._stop_evt.is_set() and time.monotonic() < deadline_mono:
+                        all_bracketed = True
+                        probe_now = time.time()
+                        for n in interp_names:
+                            b = self.buffers[n]
+                            ls = b.latest_sample()
+                            # 仅等待近 0.2s 内活跃在线的流，避免离线流拖慢节拍
+                            if ls is not None and (probe_now - ls.timestamp) <= 0.2 and ls.timestamp < target_slot_t:
+                                all_bracketed = False
+                                break
+                        if all_bracketed:
+                            break
+                        self._stop_evt.wait(0.002)
 
             wall_now = time.time()
             frame_anchor: Optional[str] = None

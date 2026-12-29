@@ -8,7 +8,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from agv_data_loop.core.aligner import MultiSensorAligner
+from agv_data_loop.core.aligner import (
+    DEFAULT_STATE_INTERP_SPECS,
+    MultiSensorAligner,
+    interpolate_state_payload,
+)
 from agv_data_loop.core.context_tracker import DrivingContextTracker
 from agv_data_loop.core.ring_buffer import SensorRingBuffer
 
@@ -133,6 +137,107 @@ class TestAlignerAndContext(unittest.TestCase):
         assert f1 is not None
         self.assertEqual(f1.sensors["front_lidar"].status, "new")
         self.assertAlmostEqual(f1.sensors["front_lidar"].timestamp, 100.20, places=4)
+
+    def test_find_bracketing_and_exact_hit_and_gap_reject(self) -> None:
+        buf = SensorRingBuffer("imu", "can_imu", maxlen=16)
+        buf.push(100.00, np.zeros(10, dtype=np.float32))
+        buf.push(100.01, np.ones(10, dtype=np.float32))
+        buf.push(100.20, np.full(10, 2.0, dtype=np.float32))  # 190ms gap
+
+        # Normal bracket
+        br = buf.find_bracketing(100.004, max_gap_s=0.06)
+        self.assertIsNotNone(br)
+        assert br is not None
+        self.assertAlmostEqual(br[0].timestamp, 100.00)
+        self.assertAlmostEqual(br[1].timestamp, 100.01)
+
+        # Exact hit
+        ex = buf.find_bracketing(100.01, max_gap_s=0.06)
+        self.assertIsNotNone(ex)
+        assert ex is not None
+        self.assertIs(ex[0], ex[1])
+
+        # Rejected across 190ms gap
+        self.assertIsNone(buf.find_bracketing(100.10, max_gap_s=0.06))
+
+        # Missing right boundary -> None
+        self.assertIsNone(buf.find_bracketing(100.25, max_gap_s=0.06))
+
+    def test_physics_aware_state_interpolation(self) -> None:
+        # 1. Chassis dict: linear dims interpolated, discrete gear & context taken from nearest
+        c_left = {
+            "vector": np.array([10.0, 1.0, 20.0, 0.0, 3.0], dtype=np.float32),
+            "context": {"drive_mode": 2, "e_stop": 0, "fault": 0},
+        }
+        c_right = {
+            "vector": np.array([20.0, 3.0, 40.0, 2.0, 1.0], dtype=np.float32),
+            "context": {"drive_mode": 1, "e_stop": 1, "fault": 0},
+        }
+        c_out, ok = interpolate_state_payload(c_left, c_right, 0.25, DEFAULT_STATE_INTERP_SPECS["chassis"])
+        self.assertTrue(ok)
+        np.testing.assert_allclose(c_out["vector"][:4], [12.5, 1.5, 25.0, 0.5], atol=1e-5)
+        self.assertEqual(float(c_out["vector"][4]), 3.0)  # nearest (alpha=0.25 -> left)
+        self.assertEqual(c_out["context"]["drive_mode"], 2)
+
+        # 2. IMU heading wrap-around 359.5 <-> 0.5 deg -> midpoint 0.0 deg (NOT 180!)
+        imu_l = np.array([0.0, 0.0, 0.1, 0.0, 0.0, -9.8, -1.0, 2.0, 359.5, 4.0], dtype=np.float32)
+        imu_r = np.array([0.0, 0.0, 0.3, 0.0, 0.0, -9.8, 1.0, 4.0, 0.5, 4.0], dtype=np.float32)
+        imu_mid, ok = interpolate_state_payload(imu_l, imu_r, 0.5, DEFAULT_STATE_INTERP_SPECS["imu"])
+        self.assertTrue(ok)
+        self.assertAlmostEqual(float(imu_mid[2]), 0.2, places=5)
+        self.assertAlmostEqual(float(imu_mid[6]), 0.0, places=5)
+        self.assertAlmostEqual(float(imu_mid[8]) % 360.0, 0.0, places=4)
+        self.assertEqual(float(imu_mid[9]), 4.0)
+
+        # 3. Localization yaw wrap-around +179.5 <-> -179.5 deg -> midpoint ±180 deg (NOT 0!)
+        loc_l = np.array([10.0, 20.0, 1.0, 179.5, 1.0], dtype=np.float32)
+        loc_r = np.array([12.0, 24.0, 1.0, -179.5, 2.0], dtype=np.float32)
+        loc_mid, ok = interpolate_state_payload(loc_l, loc_r, 0.5, DEFAULT_STATE_INTERP_SPECS["localization"])
+        self.assertTrue(ok)
+        self.assertAlmostEqual(float(loc_mid[0]), 11.0, places=5)
+        self.assertAlmostEqual(abs(float(loc_mid[3])), 180.0, places=4)
+
+        # 4. action_cmd mode transition (wire_enable 0 -> 1) refuses blending & uses nearest
+        cmd_l = np.array([0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        cmd_r = np.array([10.0, 2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+        cmd_out, ok = interpolate_state_payload(cmd_l, cmd_r, 0.7, DEFAULT_STATE_INTERP_SPECS["action_cmd"])
+        self.assertFalse(ok)
+        np.testing.assert_allclose(cmd_out, cmd_r)
+
+    def test_aligner_interpolates_state_and_falls_back_cleanly(self) -> None:
+        cam_buf = SensorRingBuffer("front_cam", "camera", maxlen=10)
+        imu_buf = SensorRingBuffer("imu", "can_imu", maxlen=20)
+        aligner = MultiSensorAligner(rate_hz=10.0, master_sensor="front_cam", fallback_to_clock=False)
+        aligner.register_sensor("front_cam", cam_buf, tolerance_ms=100.0, allow_hold=True)
+        aligner.register_sensor(
+            "imu", imu_buf, tolerance_ms=100.0, allow_hold=True, interp_spec=DEFAULT_STATE_INTERP_SPECS["imu"]
+        )
+
+        # Bracketed slot at 100.100 between 100.095 and 100.105
+        imu_buf.push(100.095, np.array([0.0, 0.0, 0.0, 0.0, 0.0, -9.8, 0.0, 0.0, 359.0, 4.0], dtype=np.float32))
+        imu_buf.push(100.105, np.array([0.0, 0.0, 1.0, 0.0, 0.0, -9.8, 0.0, 0.0, 1.0, 4.0], dtype=np.float32))
+        cam_buf.push(100.100, np.zeros((4, 4, 3), dtype=np.uint8))
+
+        f0 = aligner.step(clock_now=100.12)
+        assert f0 is not None
+        iv = f0.sensors["imu"]
+        self.assertEqual(iv.status, "new")
+        self.assertTrue(iv.interpolated)
+        self.assertAlmostEqual(iv.offset_ms, 0.0, places=5)
+        self.assertAlmostEqual(iv.bracket_span_ms, 10.0, places=3)
+        self.assertAlmostEqual(float(iv.data[2]), 0.5, places=5)
+        self.assertAlmostEqual(float(iv.data[8]) % 360.0, 0.0, places=4)
+
+        # Unbracketed slot at 100.200 (no right sample yet) falls back to hold cleanly
+        cam_buf.push(100.200, np.zeros((4, 4, 3), dtype=np.uint8))
+        f1 = aligner.step(clock_now=100.22)
+        assert f1 is not None
+        iv1 = f1.sensors["imu"]
+        self.assertFalse(iv1.interpolated)
+        self.assertEqual(iv1.status, "new")  # closest sample 100.105 within 100ms tol
+        self.assertAlmostEqual(iv1.offset_ms, -95.0, places=3)
+        st = aligner.get_stats_snapshot()["imu"]
+        self.assertEqual(st["new"] + st["hold"] + st["skip"], 2)
 
 
 if __name__ == "__main__":

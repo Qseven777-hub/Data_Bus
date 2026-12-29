@@ -1,4 +1,4 @@
-algorothm_hz: 10  # ROS 发布频率 (30fps / 3 = 10.0Hz 均匀间隔，与 10Hz 激光雷达及对齐器 1:1 同频)
+algorithm_hz: 10  # ROS 发布频率 (30fps / 3 = 10.0Hz 整百毫秒槽位，与 10Hz 激光雷达及对齐器 1:1 同频)
 debug_mode: false
 
 # 唯一推荐格式：cameras 数组里写几个相机，就启动几个相机。
@@ -13,6 +13,12 @@ camera_defaults:
   input_format: UYVY
   backend: v4l2_cuda  # V4L2 DMABUF -> VIC -> CUDA 去畸变；最终只下载一次供 ROS 发布
   use_gpu: true  # 去畸变是否使用 GPU (cv::cuda::remap)
+  # 硬件触发时间戳与 UTC 整点槽位锚定默认配置
+  timestamp_mode: auto
+  sync_device: /dev/miivii-sync-out-a
+  sync_min_delay_ms: 15.0
+  sync_max_delay_ms: 120.0
+  sync_offset_ms: 0.0
 
 cameras:
   - name: front

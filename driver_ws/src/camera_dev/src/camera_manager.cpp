@@ -1,27 +1,32 @@
 #include "camera_dev/camera_manager.h"
 
 #include <algorithm>
+#include <mutex>
 
 namespace camera_dev
 {
 struct CameraManager::Runtime
 {
-  CameraPipelineConfig config;
+  explicit Runtime(const CameraPipelineConfig & pipeline_config) : config(pipeline_config) {}
+
+  // configs_ 在运行期间不变，运行实例引用它，避免保留两份配置。
+  const CameraPipelineConfig & config;
   std::unique_ptr<CameraDriver> driver;
   std::unique_ptr<ImageRectifier> rectifier;
+  mutable std::mutex rectifier_mutex;
+  mutable CameraFrame rectified_frame;
 };
 
 CameraManager::CameraManager(const std::string & config_file)
-: config_file_(config_file),
-  configs_(LoadCameraPipelineConfigs(config_file))
+: configs_(LoadCameraPipelineConfigs(config_file))
 {
   runtimes_.reserve(configs_.size());
   for (const auto & config : configs_) {
-    auto runtime = std::make_unique<Runtime>();
-    runtime->config = config;
+    auto runtime = std::make_unique<Runtime>(config);
     runtime->driver = std::make_unique<CameraDriver>(
       config.driver_config, config.rectifier_config);
-    runtime->rectifier = std::make_unique<ImageRectifier>(config.rectifier_config);
+    runtime->rectifier = std::make_unique<ImageRectifier>(
+      config.rectifier_config, config.driver_config.backend == "gstreamer");
     runtimes_.push_back(std::move(runtime));
   }
 }
@@ -115,6 +120,12 @@ bool CameraManager::isAlive(int camera_id) const
   return runtime != nullptr && runtime->driver->isAlive();
 }
 
+uint64_t CameraManager::capturedFrameCount(int camera_id) const
+{
+  const Runtime * runtime = findById(camera_id);
+  return runtime != nullptr ? runtime->driver->capturedFrameCount() : 0;
+}
+
 std::string CameraManager::lastError(int camera_id) const
 {
   const Runtime * runtime = findById(camera_id);
@@ -131,6 +142,37 @@ bool CameraManager::getLatestFrame(const std::string & camera_name, CameraFrame 
   return getRectifiedFrame(camera_name, frame);
 }
 
+bool CameraManager::waitForNewFrame(
+  int camera_id,
+  uint64_t last_seq,
+  CameraFrame & frame,
+  std::chrono::milliseconds timeout) const
+{
+  const Runtime * runtime = findById(camera_id);
+  if (runtime == nullptr || !runtime->driver->waitForNewFrame(last_seq, frame, timeout)) {
+    return false;
+  }
+  if (frame.rectified) {
+    return true;
+  }
+  std::lock_guard<std::mutex> lock(runtime->rectifier_mutex);
+  if (runtime->rectified_frame.seq == frame.seq &&
+    runtime->rectified_frame.steady_stamp == frame.steady_stamp &&
+    !runtime->rectified_frame.image.empty())
+  {
+    frame = runtime->rectified_frame;
+    return true;
+  }
+  cv::Mat output;
+  if (!runtime->rectifier->rectify(frame.image, output)) {
+    return false;
+  }
+  frame.image = std::move(output);
+  frame.rectified = true;
+  runtime->rectified_frame = frame;
+  return true;
+}
+
 bool CameraManager::getRectifiedFrame(int camera_id, CameraFrame & frame) const
 {
   const Runtime * runtime = findById(camera_id);
@@ -141,11 +183,21 @@ bool CameraManager::getRectifiedFrame(int camera_id, CameraFrame & frame) const
     return true;
   }
 
+  std::lock_guard<std::mutex> lock(runtime->rectifier_mutex);
+  if (runtime->rectified_frame.seq == frame.seq &&
+    runtime->rectified_frame.steady_stamp == frame.steady_stamp &&
+    !runtime->rectified_frame.image.empty())
+  {
+    frame = runtime->rectified_frame;
+    return true;
+  }
   cv::Mat output;
   if (!runtime->rectifier->rectify(frame.image, output)) {
     return false;
   }
-  frame.image = output;
+  frame.image = std::move(output);
+  frame.rectified = true;
+  runtime->rectified_frame = frame;
   return true;
 }
 

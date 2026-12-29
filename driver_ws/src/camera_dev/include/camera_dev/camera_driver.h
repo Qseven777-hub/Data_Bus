@@ -5,12 +5,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <vector>
 
 namespace camera_dev
 {
@@ -31,6 +31,20 @@ struct CameraConfig
   bool drop_before_convert = true;
   std::string input_format = "UYVY";
   std::string backend = "gstreamer";
+  // ROS 图像 header.stamp 打戳模式：
+  // - "auto"（默认推荐）：优先匹配米文硬件触发脉冲（精确到曝光起点），触发不可用时自动回退到 "v4l2_dqbuf"
+  // - "miivii_sync_out"：与 auto 相同，按米文硬件触发脉冲对齐
+  // - "v4l2_dqbuf"：直接使用 Jetson VI 硬件 EOF / DQBUF 时刻的系统时间（消除排队与去畸变延时）
+  // - "system_after_process"：历史旧行为，在 VIC+CUDA 去畸变完成后调用 system_clock::now()
+  std::string timestamp_mode = "auto";
+  // 米文硬件触发时间戳设备节点（只读监听，不修改硬件触发配置）
+  std::string sync_device = "/dev/miivii-sync-out-a";
+  // 最小帧传输延时阈值（ms）：用于跳过“下一帧已发出的新脉冲”（AR0233 实测到帧约 35ms，默认 15ms 安全居中）
+  double sync_min_delay_ms = 15.0;
+  // 最大帧传输延时阈值（ms）：超过该值认为历史脉冲已过期，不再匹配
+  double sync_max_delay_ms = 120.0;
+  // 时间戳微调偏置（ms）：默认 0.0 对齐硬件触发上升沿，可根据曝光时间中点或外参标定结果微调
+  double sync_offset_ms = 0.0;
 };
 
 struct CameraFrame
@@ -58,11 +72,17 @@ public:
 
   bool isRunning() const;
   bool isAlive() const;
+  // 已成功写入本相机最新帧缓存的累计帧数，重连时不清零。
+  uint64_t capturedFrameCount() const;
   std::string lastError() const;
   const CameraConfig & config() const;
 
   bool readFrame(CameraFrame & frame);
   bool getLatestFrame(CameraFrame & frame) const;
+  bool waitForNewFrame(
+    uint64_t last_seq,
+    CameraFrame & frame,
+    std::chrono::milliseconds timeout) const;
 
 private:
   void captureLoop();
@@ -71,7 +91,6 @@ private:
   bool pullFrame(CameraFrame & frame);
   bool pollPipelineError(std::string * error_message);
   std::string buildPipeline() const;
-  void markFailure();
   void setLastError(const std::string & error_message);
   void clearLastError();
 
@@ -81,38 +100,18 @@ private:
   std::thread capture_thread_;
 
   mutable std::mutex frame_mutex_;
+  mutable std::condition_variable frame_cv_;
   CameraFrame latest_frame_;
   uint64_t latest_frame_seq_{0};
+  std::atomic<uint64_t> captured_frame_count_{0};
 
   mutable std::mutex device_mutex_;
   void * gst_pipeline_{nullptr};
   void * gst_appsink_{nullptr};
-  cv::Mat frame_buffer_;
   std::unique_ptr<V4l2CudaBackend> v4l2_cuda_backend_;
 
   mutable std::mutex error_mutex_;
   std::string last_error_;
-};
-
-class MultiCameraDriver
-{
-public:
-  explicit MultiCameraDriver(std::vector<CameraConfig> configs);
-  ~MultiCameraDriver();
-
-  MultiCameraDriver(const MultiCameraDriver &) = delete;
-  MultiCameraDriver & operator=(const MultiCameraDriver &) = delete;
-
-  bool startAll(std::vector<std::string> * error_messages = nullptr);
-  void stopAll();
-
-  size_t cameraCount() const;
-  CameraDriver * camera(size_t index);
-  const CameraDriver * camera(size_t index) const;
-  bool getLatestFrame(size_t index, CameraFrame & frame) const;
-
-private:
-  std::vector<std::unique_ptr<CameraDriver>> cameras_;
 };
 
 }  // namespace camera_dev

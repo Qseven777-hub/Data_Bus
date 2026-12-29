@@ -5,14 +5,11 @@ project(camera_dev)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-# amd64 mdc xavier or orin
-if (DEFINED PLATFORM AND NOT ${PLATFORM} STREQUAL "")
-    set(PLATFORM ${PLATFORM})
-else ()
-    set(PLATFORM "orin")
-endif()
-string(TOLOWER ${PLATFORM} ${PLATFORM})
-message(STATUS "Compile on platform: ${PLATFORM}")
+#debug 解决opencv4.5.2和4.5.4争夺问题
+set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
+set(CMAKE_INSTALL_RPATH "/usr/local/lib")
+
+
 # 仅在 Debug 模式下添加编译选项
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_compile_options(-Wall -Wextra -Wpedantic -g)
@@ -24,44 +21,20 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
-find_package(image_transport REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(PkgConfig REQUIRED)
-# rmw_fastrtps_cpp is optional, use rmw_implementation instead for better compatibility
-# find_package(rmw_fastrtps_cpp REQUIRED)
-
+find_package(Threads REQUIRED)
 file(GLOB OpenCV_LIBS "/usr/local/lib/libopencv_*.so.4.5.2")
 set(OpenCV_INCLUDE_DIRS /usr/local/include/opencv4)
 include_directories(${OpenCV_INCLUDE_DIRS})
-# message(STATUS "Found OpenCV libraries: ${OpenCV_LIBS}")
-# if (${PLATFORM} STREQUAL "orin")
-#   message("--- OpenCV searching for version 4.5 on ${PLATFORM}")
-#   find_package(OpenCV 4.5 REQUIRED)
-#   set(OpenCV_LIBS libopencv_calib3d.so.4.5;libopencv_core.so.4.5;libopencv_dnn.so.4.5;libopencv_features2d.so.4.5;libopencv_flann.so.4.5;libopencv_gapi.so.4.5;libopencv_highgui.so.4.5;libopencv_imgcodecs.so.4.5;libopencv_imgproc.so.4.5;libopencv_ml.so.4.5;libopencv_objdetect.so.4.5;libopencv_photo.so.4.5;libopencv_stitching.so.4.5;libopencv_video.so.4.5;libopencv_videoio.so.4.5)
-#   set(OpenCV_LIBRARIES ${OpenCV_LIBS})
-# else()
-#   # 如果是focal或jammy，则使用opencv4.2
-#   if (${OS_CODENAME} STREQUAL "focal" OR ${OS_CODENAME} STREQUAL "jammy")
-#       message("--- OpenCV searching for version 4.2 on ${PLATFORM}")
-#       find_package(OpenCV 4.2 REQUIRED)
-#   else()
-#       message("--- OpenCV searching for version 3.3 on ${PLATFORM}")
-#       find_package(OpenCV 3 REQUIRED)
-#   endif()
-# endif()
-# message(STATUS "OpenCV version: ${OpenCV_VERSION}")
-# include_directories(${OpenCV_INCLUDE_DIRS})
-# message(STATUS "OpenCV_LIBS ${OpenCV_LIBS}")
-# message(STATUS "OpenCV_LIBRARIES ${OpenCV_LIBRARIES}")
-# find_package(OpenCV 4.2 REQUIRED)
-# include_directories(${OpenCV_INCLUDE_DIRS})
-pkg_check_modules(GSTREAMER REQUIRED gstreamer-1.0 gstreamer-app-1.0 gstreamer-base-1.0)
+pkg_check_modules(GSTREAMER REQUIRED
+  gstreamer-1.0 gstreamer-app-1.0 gstreamer-base-1.0 gstreamer-video-1.0)
 
-# Optional Jetson zero-copy backend. The ordinary GStreamer backend remains
-# buildable on development machines where Jetson Multimedia API is absent.
+# Jetson V4L2/CUDA 后端按依赖启用；GStreamer 运行时仍需要 nvvidconv 插件。
 find_path(JETSON_MULTIMEDIA_INCLUDE_DIR
-  NAMES NvBufSurface.h
+  NAMES nvbufsurface.h
   HINTS
     /usr/src/jetson_multimedia_api/include
     /usr/include/aarch64-linux-gnu/nvidia
@@ -119,8 +92,6 @@ else()
     "NvBufTransform=${NVBUF_TRANSFORM_LIBRARY}, "
     "CudaEGL=${CUDA_EGL_INCLUDE_DIR}, CudaDriver=${CUDA_DRIVER_LIBRARY}")
 endif()
-# file(GLOB OpenCV_LIBS "/usr/lib/aarch64-linux-gnu/libopencv_*.so.4.2")
-# include_directories(/usr/include/opencv4)
 message(STATUS "Found OpenCV libraries: ${OpenCV_LIBS}")
 find_package(yaml_cpp_vendor REQUIRED)
 
@@ -134,6 +105,7 @@ include_directories(
 
 add_library(camera_driver
   src/camera_driver.cpp
+  src/miivii_sync_timestamp.cpp
   src/v4l2_cuda_backend.cpp
 )
 target_include_directories(camera_driver PUBLIC
@@ -145,6 +117,7 @@ target_include_directories(camera_driver PUBLIC
 target_link_libraries(camera_driver
   ${OpenCV_LIBS}
   ${GSTREAMER_LIBRARIES}
+  Threads::Threads
 )
 if(CAMERA_DEV_HAS_V4L2_CUDA)
   target_compile_definitions(camera_driver PRIVATE CAMERA_DEV_HAS_V4L2_CUDA=1)
@@ -200,11 +173,9 @@ add_executable(camera_dev_node
 ament_target_dependencies(camera_dev_node
   rclcpp
   sensor_msgs
-  # tf2_eigen
-  image_transport
+  std_msgs
   cv_bridge
-  ament_index_cpp
-  rosidl_default_runtime)
+  ament_index_cpp)
 
 # 链接依赖库（优先使用CMake自动找到的4.5.2库）
 target_link_libraries(camera_dev_node
@@ -235,8 +206,18 @@ install(DIRECTORY config
   DESTINATION share/${PROJECT_NAME}
 )
 
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(camera_config_validation_test test/camera_config_validation_test.cpp)
+  target_link_libraries(camera_config_validation_test camera_manager yaml-cpp)
+  add_test(NAME camera_config_validation COMMAND camera_config_validation_test)
+  add_executable(camera_capture_utils_test test/capture_utils_test.cpp)
+  target_include_directories(camera_capture_utils_test PRIVATE src)
+  add_test(NAME camera_capture_utils COMMAND camera_capture_utils_test)
+endif()
+
 # 生成包配置
 ament_export_include_directories(include)
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_dependencies(rclcpp sensor_msgs cv_bridge ament_index_cpp yaml_cpp_vendor)
+ament_export_dependencies(rclcpp sensor_msgs std_msgs cv_bridge ament_index_cpp yaml_cpp_vendor Threads)
 ament_package()
