@@ -281,6 +281,26 @@ def extract_decision_task_dict(msg: Any, recv_ts: float) -> Dict[str, Any]:
     return item
 
 
+def choose_subscription_reliability(
+    publisher_reliability: Optional[str],
+    prefer_best_effort: bool = False,
+) -> Tuple[str, str]:
+    """Choose `(policy_name, status_label)` for ROS2 topic subscription QoS.
+
+    In DDS, a `BEST_EFFORT` subscriber is compatible with both `RELIABLE` and `BEST_EFFORT`
+    publishers while avoiding ACKNACK retransmission backpressure on autonomous-driving nodes.
+    """
+    if prefer_best_effort:
+        if publisher_reliability is None:
+            return "BEST_EFFORT", "BEST_EFFORT_DEFAULT"
+        return "BEST_EFFORT", "BEST_EFFORT"
+    if publisher_reliability is None:
+        return "BEST_EFFORT", "BEST_EFFORT_DEFAULT"
+    if str(publisher_reliability).upper() == "BEST_EFFORT":
+        return "BEST_EFFORT", "BEST_EFFORT"
+    return "RELIABLE", "RELIABLE"
+
+
 class Ros2StdBridgeCollector(BaseCollector):
     """Subscribes to ROS2 standard camera/LiDAR topics using CycloneDDS & auto-matched QoS.
 
@@ -300,8 +320,14 @@ class Ros2StdBridgeCollector(BaseCollector):
         preserve_native_resolution: bool = True,
         extra_workspaces: Optional[Sequence[Path]] = None,
         extra_probe_topics: Optional[Dict[str, str]] = None,
+        ros2_domain_id: Optional[int] = None,
+        ros2_dds_uri: str = "",
+        prefer_best_effort: bool = False,
     ) -> None:
         self.ros2_rmw = ros2_rmw
+        self.ros2_domain_id = int(ros2_domain_id) if ros2_domain_id is not None else None
+        self.ros2_dds_uri = str(ros2_dds_uri or "").strip()
+        self.prefer_best_effort = bool(prefer_best_effort)
         self.cameras = [c for c in cameras if c.enabled and c.source == "ros2"]
         self.lidars = [l for l in lidars if l.enabled and l.source == "ros2"]
         self.camera_buffers = dict(camera_buffers)
@@ -513,6 +539,16 @@ class Ros2StdBridgeCollector(BaseCollector):
     def _spin_loop(self) -> None:
         if self.ros2_rmw:
             os.environ["RMW_IMPLEMENTATION"] = self.ros2_rmw
+        if self.ros2_domain_id is not None:
+            os.environ["ROS_DOMAIN_ID"] = str(self.ros2_domain_id)
+        if self.ros2_dds_uri and not os.environ.get("CYCLONEDDS_URI"):
+            raw_path = (
+                self.ros2_dds_uri[len("file://") :]
+                if self.ros2_dds_uri.startswith("file://")
+                else self.ros2_dds_uri
+            )
+            if Path(raw_path).is_file():
+                os.environ["CYCLONEDDS_URI"] = self.ros2_dds_uri
 
         _ensure_ros2_python_paths(self.extra_workspaces)
         try:
@@ -587,41 +623,41 @@ class Ros2StdBridgeCollector(BaseCollector):
                     pass
             lid_by_name = {l.name: l for l in self.lidars}
 
+            cb_counter = [0]
+
             def resolve_qos(topic: str) -> Tuple[Any, str, int]:
+                pub_count = 0
+                pub_rel_name: Optional[str] = None
                 try:
                     infos = node.get_publishers_info_by_topic(topic)
                     pub_count = len(infos) if infos else 0
                     if infos:
                         rel = infos[0].qos_profile.reliability
-                        if rel == ReliabilityPolicy.BEST_EFFORT:
-                            return (
-                                QoSProfile(
-                                    history=HistoryPolicy.KEEP_LAST,
-                                    depth=2,
-                                    reliability=ReliabilityPolicy.BEST_EFFORT,
-                                ),
-                                "BEST_EFFORT",
-                                pub_count,
-                            )
-                        return (
-                            QoSProfile(
-                                history=HistoryPolicy.KEEP_LAST,
-                                depth=2,
-                                reliability=ReliabilityPolicy.RELIABLE,
-                            ),
-                            "RELIABLE",
-                            pub_count,
+                        pub_rel_name = (
+                            "BEST_EFFORT"
+                            if rel == ReliabilityPolicy.BEST_EFFORT
+                            else "RELIABLE"
                         )
                 except Exception:
-                    pass
+                    pub_count = 0
+                    pub_rel_name = None
+
+                policy_name, label = choose_subscription_reliability(
+                    pub_rel_name, prefer_best_effort=self.prefer_best_effort
+                )
+                rel_policy = (
+                    ReliabilityPolicy.BEST_EFFORT
+                    if policy_name == "BEST_EFFORT"
+                    else ReliabilityPolicy.RELIABLE
+                )
                 return (
                     QoSProfile(
                         history=HistoryPolicy.KEEP_LAST,
                         depth=2,
-                        reliability=ReliabilityPolicy.BEST_EFFORT,
+                        reliability=rel_policy,
                     ),
-                    "BEST_EFFORT_DEFAULT",
-                    0,
+                    label,
+                    pub_count,
                 )
 
             def make_cam_cb(c_spec: CameraSpec, target_buf: SensorRingBuffer) -> Callable[[Any], None]:
@@ -629,6 +665,7 @@ class Ros2StdBridgeCollector(BaseCollector):
                 target_h = 0 if self.preserve_native_resolution else c_spec.height
 
                 def _cb(msg: Any) -> None:
+                    cb_counter[0] += 1
                     ts = _header_stamp_or_now(msg)
                     if c_spec.msg_type == "CompressedImage":
                         dec = lambda m: decode_ros_compressed_image_msg(m, target_w, target_h)
@@ -649,6 +686,7 @@ class Ros2StdBridgeCollector(BaseCollector):
 
             def make_lid_cb(l_spec: LidarSpec, target_buf: SensorRingBuffer) -> Callable[[Any], None]:
                 def _cb(msg: Any) -> None:
+                    cb_counter[0] += 1
                     ts = _header_stamp_or_now(msg)
                     pts_est = int(msg.width) * int(msg.height)
                     target_buf.push(
@@ -781,7 +819,15 @@ class Ros2StdBridgeCollector(BaseCollector):
                     last_probe_mono = now_mono
 
                 if subs:
+                    before_cb = cb_counter[0]
                     rclpy.spin_once(node, timeout_sec=0.02)
+                    # Drain co-arriving synchronized camera/LiDAR callbacks immediately without waiting another tick
+                    if cb_counter[0] > before_cb:
+                        for _ in range(15):
+                            prev_cb = cb_counter[0]
+                            rclpy.spin_once(node, timeout_sec=0.0)
+                            if cb_counter[0] == prev_cb:
+                                break
                 elif aux_subs:
                     rclpy.spin_once(node, timeout_sec=0.15)
                 else:
@@ -809,6 +855,11 @@ class Ros2StdBridgeCollector(BaseCollector):
             return {
                 "available": self.available,
                 "rmw": os.environ.get("RMW_IMPLEMENTATION", self.ros2_rmw),
+                "domain_id": os.environ.get(
+                    "ROS_DOMAIN_ID",
+                    str(self.ros2_domain_id) if self.ros2_domain_id is not None else "0",
+                ),
+                "prefer_best_effort": self.prefer_best_effort,
                 "on_demand": self.on_demand,
                 "recording_active": self._recording_active,
                 "active_qos": dict(self.active_qos),

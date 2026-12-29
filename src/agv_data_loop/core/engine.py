@@ -151,9 +151,7 @@ class DataLoopEngine:
             ros_cams = [c for c in cfg.enabled_cameras() if c.source == "ros2"]
             ros_lids = [l for l in cfg.enabled_lidars() if l.source == "ros2"]
             if ros_cams or ros_lids:
-                discovered_ws = [
-                    Path(w["path"]) for w in self.perception_launcher._get_discovered()
-                ]
+                discovered_ws = self._ros2_extra_workspaces()
                 self.ros2_collector = Ros2StdBridgeCollector(
                     ros2_rmw=cfg.ros2_rmw,
                     cameras=ros_cams,
@@ -163,6 +161,9 @@ class DataLoopEngine:
                     preserve_native_resolution=keep_native_res,
                     extra_workspaces=discovered_ws,
                     extra_probe_topics={c.name: c.topic for c in cfg.cameras if c.topic},
+                    ros2_domain_id=cfg.ros2_domain_id,
+                    ros2_dds_uri=cfg.ros2_dds_uri,
+                    prefer_best_effort=cfg.ros2_prefer_best_effort,
                 )
                 self.collectors.append(self.ros2_collector)
 
@@ -211,6 +212,23 @@ class DataLoopEngine:
         self._preview_cache: Dict[Tuple[str, str], Tuple[float, bytes]] = {}
         self._last_finalized_episode: Optional[Dict[str, Any]] = None
         self._last_camera_probe: Optional[Dict[str, Any]] = None
+
+    def _ros2_extra_workspaces(self) -> List[Path]:
+        ws_list: List[Path] = []
+        seen = set()
+        if self.cfg.perception_workspace_dir:
+            p = Path(self.cfg.perception_workspace_dir)
+            if not p.is_absolute():
+                p = (self.base_dir / p).resolve()
+            seen.add(str(p))
+            ws_list.append(p)
+        for w in self.perception_launcher._get_discovered():
+            p = Path(w["path"])
+            key = str(p)
+            if key not in seen:
+                seen.add(key)
+                ws_list.append(p)
+        return ws_list
 
     def _keep_native_camera_resolution(self) -> bool:
         raw_image_mode = is_image_sequence_backend(self.cfg.alignment.video_backend)
@@ -539,7 +557,11 @@ class DataLoopEngine:
             # 若主相机先于同触发边沿的左右相机或 CAN/INS 右边界到达，做有界微等（<=32ms 且不晚于 slot+75ms）
             # 以凑齐同边沿三目帧（消除左/右相机 hold 复读）和 CAN/INS 亚毫秒区间插值。
             if master_ready and m_sample is not None and master_name:
-                self._wait_for_slot_siblings(m_sample.timestamp, master_name)
+                self._wait_for_slot_siblings(
+                    m_sample.timestamp,
+                    master_name,
+                    master_arrival_t=m_sample.arrival_timestamp,
+                )
 
             wall_now = time.time()
             frame_anchor: Optional[str] = None
@@ -588,10 +610,33 @@ class DataLoopEngine:
             elif not master_ready:
                 next_fallback = max(after_mono + poll_interval, next_fallback + period)
 
-    def _wait_for_slot_siblings(self, target_slot_t: float, master_name: str) -> None:
-        """Bounded micro-wait so peer hw-synced cameras & CAN/INS bracket `target_slot_t`."""
-        age_s = time.time() - target_slot_t
-        wait_budget_s = min(0.032, 0.075 - age_s)
+    def _wait_for_slot_siblings(
+        self,
+        target_slot_t: float,
+        master_name: str,
+        master_arrival_t: Optional[float] = None,
+    ) -> None:
+        """Bounded micro-wait so peer hw-synced cameras & CAN/INS bracket `target_slot_t`.
+
+        For V4L2 direct capture (`age_s ~ 35ms`), bounds by `min(32ms, 75ms - age_s)`.
+        For ROS2 subscribed cameras (whose GPU undistort + DDS transport delay can be
+        `125~200ms` while sibling cameras still share the exact hardware `header.stamp`
+        and arrive `15~45ms` after the master), bounds relative to `master_arrival_t`
+        up to `min(65ms, 0.45 * period)`.
+        """
+        now_wall = time.time()
+        period = 1.0 / max(1.0, float(self.cfg.alignment.rate_hz))
+        if master_name in self.v4l2_collectors:
+            age_s = now_wall - target_slot_t
+            wait_budget_s = min(0.032, 0.075 - age_s)
+        else:
+            since_arrival_s = (
+                max(0.0, now_wall - float(master_arrival_t))
+                if master_arrival_t is not None
+                else 0.0
+            )
+            max_wait_s = min(0.065, 0.45 * period)
+            wait_budget_s = max_wait_s - since_arrival_s
         if wait_budget_s <= 0.001:
             return
 
@@ -610,6 +655,7 @@ class DataLoopEngine:
         if not peer_cams and not interp_names:
             return
 
+        peer_active_window_s = max(0.45, 2.5 * period)
         deadline_mono = time.monotonic() + wait_budget_s
         while not self._stop_evt.is_set() and time.monotonic() < deadline_mono:
             all_ready = True
@@ -619,12 +665,12 @@ class DataLoopEngine:
                 if cbuf is None:
                     continue
                 ls = cbuf.latest_sample()
-                # 仅等待近 0.45s 内活跃在线的同组相机完成同一触发边沿的 cap.retrieve()
-                if (
-                    ls is not None
-                    and (probe_now - ls.timestamp) <= 0.45
-                    and ls.timestamp < (target_slot_t - 0.015)
-                ):
+                # 用 arrival_timestamp 判定活跃度，兼容 150~200ms ROS2 传输延迟下仍在流的同组相机
+                peer_recent = ls is not None and (
+                    (probe_now - ls.arrival_timestamp) <= peer_active_window_s
+                    and (probe_now - ls.timestamp) <= (peer_active_window_s + 0.35)
+                )
+                if peer_recent and ls.timestamp < (target_slot_t - 0.015):
                     all_ready = False
                     break
             if all_ready and interp_names:
@@ -1190,9 +1236,7 @@ class DataLoopEngine:
                             ros_cams, self.camera_buffers, extra_probe_topics=probe_topics
                         )
                     elif ros_cams or ros_lids:
-                        discovered_ws = [
-                            Path(w["path"]) for w in self.perception_launcher._get_discovered()
-                        ]
+                        discovered_ws = self._ros2_extra_workspaces()
                         self.ros2_collector = Ros2StdBridgeCollector(
                             ros2_rmw=self.cfg.ros2_rmw,
                             cameras=ros_cams,
@@ -1202,6 +1246,9 @@ class DataLoopEngine:
                             preserve_native_resolution=keep_native_res,
                             extra_workspaces=discovered_ws,
                             extra_probe_topics=probe_topics,
+                            ros2_domain_id=self.cfg.ros2_domain_id,
+                            ros2_dds_uri=self.cfg.ros2_dds_uri,
+                            prefer_best_effort=self.cfg.ros2_prefer_best_effort,
                         )
                         self.collectors.append(self.ros2_collector)
                         if self._started:
@@ -1405,6 +1452,8 @@ class DataLoopEngine:
         return {
             "vehicle_id": self.cfg.vehicle_id,
             "profile_name": self.cfg.profile_name,
+            "ros2_domain_id": self.cfg.ros2_domain_id,
+            "ros2_prefer_best_effort": self.cfg.ros2_prefer_best_effort,
             "simulation_mode": self.cfg.simulation_mode,
             "perception_workspace_dir": self.cfg.perception_workspace_dir,
             "target_url": self.cfg.upload.target_url,

@@ -154,7 +154,31 @@ elif [ -f "/opt/ros/humble/setup.bash" ]; then
     set -u
 fi
 
-# 3. 设置 DDS 中间件：优先使用本包自带 configs/dds/lidar_dds_config.xml
+export PYTHONPATH="${PROJECT_DIR}/src:${PYTHONPATH:-}"
+cd "${PROJECT_DIR}"
+
+# 3. 按当前 profile 自动对齐 ROS_DOMAIN_ID / RMW / CYCLONEDDS_URI（外部显式环境变量优先）
+eval "$(python3 - "${PROFILE}" <<'PY' 2>/dev/null || true
+import os, shlex, sys
+from pathlib import Path
+from agv_data_loop.config import load_config
+
+try:
+    cfg = load_config(sys.argv[1])
+except Exception:
+    raise SystemExit(0)
+
+if not os.environ.get("RMW_IMPLEMENTATION") and cfg.ros2_rmw:
+    print(f"export RMW_IMPLEMENTATION={shlex.quote(cfg.ros2_rmw)}")
+if not os.environ.get("ROS_DOMAIN_ID") and cfg.ros2_domain_id is not None:
+    print(f"export ROS_DOMAIN_ID={shlex.quote(str(cfg.ros2_domain_id))}")
+if not os.environ.get("CYCLONEDDS_URI") and cfg.ros2_dds_uri:
+    raw_p = cfg.ros2_dds_uri[7:] if cfg.ros2_dds_uri.startswith("file://") else cfg.ros2_dds_uri
+    if Path(raw_p).is_file():
+        print(f"export CYCLONEDDS_URI={shlex.quote(cfg.ros2_dds_uri)}")
+PY
+)"
+
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
 if [ "${RMW_IMPLEMENTATION}" = "rmw_cyclonedds_cpp" ] && [ -z "${CYCLONEDDS_URI:-}" ]; then
     for _dds_cfg in "${DDS_DIR}/lidar_dds_config.xml" "${HOME}/lidar_dds_config.xml" "/home/nvidia/lidar_dds_config.xml"; do
@@ -164,9 +188,6 @@ if [ "${RMW_IMPLEMENTATION}" = "rmw_cyclonedds_cpp" ] && [ -z "${CYCLONEDDS_URI:
         fi
     done
 fi
-
-export PYTHONPATH="${PROJECT_DIR}/src:${PYTHONPATH:-}"
-cd "${PROJECT_DIR}"
 
 # 4. 可选：启动传感器 ROS2 驱动
 if [ "${IS_SIM}" -eq 0 ] && [ "${WITH_DRIVERS}" -eq 1 ]; then

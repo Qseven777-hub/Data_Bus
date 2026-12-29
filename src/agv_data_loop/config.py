@@ -141,6 +141,9 @@ class AppConfig:
     vehicle_id: str = "clamp_agv_01"
     profile_name: str = "clamp_newcar"
     ros2_rmw: str = "rmw_cyclonedds_cpp"
+    ros2_domain_id: Optional[int] = None
+    ros2_dds_uri: str = ""
+    ros2_prefer_best_effort: bool = False
     perception_workspace_dir: str = ""
     auto_bringup_sensors: bool = False
     simulation_mode: bool = False
@@ -196,6 +199,11 @@ class AppConfig:
     def validate(self) -> None:
         self.vehicle_id = _sanitize_vehicle_id(self.vehicle_id)
 
+        if self.ros2_domain_id is not None:
+            dom = int(self.ros2_domain_id)
+            if dom < 0 or dom > 232:
+                raise ValueError(f"Invalid ros2_domain_id: {self.ros2_domain_id!r} (expected 0..232)")
+            self.ros2_domain_id = dom
         if self.alignment.rate_hz <= 0 or self.alignment.rate_hz > 100.0:
             raise ValueError(f"Invalid alignment.rate_hz: {self.alignment.rate_hz}")
         if self.alignment.flush_every_frames < 1:
@@ -336,10 +344,19 @@ def load_config(
         root / "configs" / f"runtime_{raw.get('profile_name', 'default')}.json"
     )
 
+    raw_domain_id = raw.get("ros2_domain_id", None)
+    parsed_domain_id = (
+        int(raw_domain_id)
+        if raw_domain_id is not None and str(raw_domain_id).strip() != ""
+        else None
+    )
     cfg = AppConfig(
         vehicle_id=str(raw.get("vehicle_id", "clamp_agv_01")),
         profile_name=str(raw.get("profile_name", "clamp_newcar")),
         ros2_rmw=str(raw.get("ros2_rmw", "rmw_cyclonedds_cpp")),
+        ros2_domain_id=parsed_domain_id,
+        ros2_dds_uri=str(raw.get("ros2_dds_uri", "") or "").strip(),
+        ros2_prefer_best_effort=bool(raw.get("ros2_prefer_best_effort", False)),
         perception_workspace_dir=str(raw.get("perception_workspace_dir", "")),
         auto_bringup_sensors=bool(raw.get("auto_bringup_sensors", False)),
         simulation_mode=bool(raw.get("simulation_mode", False)),

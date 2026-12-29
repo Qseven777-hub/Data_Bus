@@ -98,6 +98,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--target-url", default=None, help="覆盖默认上传目标地址 (file:// 或 http://)")
     parser.add_argument("--auto-record", action="store_true", help="启动后立即开始采集")
     parser.add_argument("--vla-only", action="store_true", help="仅采 VLA 数据 (相机 + CAN 状态，跳过激光雷达点云)")
+    parser.add_argument("--ros-domain-id", type=int, default=None, help="覆盖 ROS_DOMAIN_ID (如智驾共存时设为 187)")
+    parser.add_argument("--ros2-best-effort", action="store_true", help="ROS2 相机/雷达强制使用 BEST_EFFORT 订阅以零反压共存")
     parser.add_argument("--auto-bringup", action="store_true", help="启动时自动检查并拉起未运行的 CAN 与感知驱动")
     parser.add_argument("--no-auto-bringup", action="store_true", help="禁用自动拉起传感器驱动（仅只读监听）")
     parser.add_argument("--open-browser", action="store_true", help="启动后自动弹出浏览器控制台")
@@ -110,6 +112,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         cfg.simulation_mode = True
     if args.vla_only:
         cfg.alignment.record_mode = "vla_only"
+    if args.ros_domain_id is not None:
+        cfg.ros2_domain_id = int(args.ros_domain_id)
+    if args.ros2_best_effort:
+        cfg.ros2_prefer_best_effort = True
     if args.auto_bringup:
         cfg.auto_bringup_sensors = True
     if args.no_auto_bringup:
