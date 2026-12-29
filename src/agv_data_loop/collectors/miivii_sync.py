@@ -155,14 +155,19 @@ def should_retrieve_on_sync_grid(
         return False, last_slot_idx
 
     # 仅挑选最贴近整 `1/target_hz` 网格点（如 .000/.100/.200s）的那一拍硬件脉冲；
-    # 若因偶发硬件丢帧导致超过 1.35 个周期未取帧，则放行当前帧防止断流。
+    # 若该格中心拍（如 .600）偶发漏抓，但紧邻下一拍（.633，仍属同一 slot_idx）已过格心，
+    # 立即补采该拍（133.3ms）而不是拖到 .667（166.7ms）再挤掉 .700 导致连丢两拍。
     slot_center = float(slot_idx) / target_hz
     near_grid = abs(trig_ts - slot_center) <= (0.55 * period_s)
+    passed_slot_center = (
+        last_slot_idx is not None
+        and trig_ts > (slot_center + 0.55 * period_s)
+    )
     overdue = (
         last_retrieved_trig_ts is not None
-        and (trig_ts - last_retrieved_trig_ts) >= (1.35 / target_hz)
+        and (trig_ts - last_retrieved_trig_ts) >= (1.25 / target_hz)
     )
-    if not near_grid and not overdue:
+    if not near_grid and not passed_slot_center and not overdue:
         return False, last_slot_idx
 
     return True, slot_idx
@@ -177,7 +182,7 @@ class SyncPulseMatcher:
         max_delay_s: float = DEFAULT_MAX_DELAY_S,
         max_anchor_age_s: float = DEFAULT_MAX_ANCHOR_AGE_S,
         default_period_s: float = DEFAULT_PERIOD_S,
-        bias_deadband_s: float = 0.002,
+        bias_deadband_s: float = 0.004,
         blocking_read_min_s: float = 0.005,
         max_history: int = 128,
     ) -> None:
@@ -190,7 +195,7 @@ class SyncPulseMatcher:
         self._lock = threading.Lock()
         self._pulses: Deque[float] = deque(maxlen=max(16, int(max_history)))
         self._period_samples: Deque[float] = deque(maxlen=15)
-        self._bias_samples: Deque[float] = deque(maxlen=9)
+        self._bias_samples: Deque[float] = deque(maxlen=30)
         self._period_s: float = float(default_period_s)
         self._effective_bias_s: float = 0.0
         self._bias_jump_streak: int = 0
@@ -239,12 +244,19 @@ class SyncPulseMatcher:
                         self._period_samples.append(dt_raw)
                         self._period_s = float(statistics.median(self._period_samples))
 
-            # 3. 仅在真实阻塞等待触发中断的读包上估计 MCU <-> CLOCK_REALTIME 偏移
-            if read_elapsed_s >= self.blocking_read_min_s:
+            # 3. 仅在正常周期阻塞等待触发中断的读包上估计 MCU <-> CLOCK_REALTIME 偏移。
+            #    因为 host_s = true_irq_s + os_wakeup_lag (wakeup_lag >= 0)，高负载下中位数会被正调度滞后抬高，
+            #    改用滑窗下分位（len<5 取最小，len>=5 取次小）剥离正唤醒抖动，同时过滤已超时卡顿的读包。
+            max_clean_read_s = max(0.055, 1.5 * self._period_s)
+            is_clean_blocking_read = (
+                read_elapsed_s >= self.blocking_read_min_s
+                and (not self._bias_samples or read_elapsed_s <= max_clean_read_s)
+            )
+            if is_clean_blocking_read:
                 bias = host_s - raw_s
                 if self._bias_samples:
-                    prev_med = float(statistics.median(self._bias_samples))
-                    if abs(bias - prev_med) > 0.020:
+                    prev_est = self._estimate_bias_locked()
+                    if abs(bias - prev_est) > 0.020:
                         self._bias_jump_streak += 1
                         if self._bias_jump_streak >= 3:
                             # 连续 3 次检测到大幅时钟跳变（例如 chrony 首次锁星阶跃），平滑重建队列
@@ -254,11 +266,11 @@ class SyncPulseMatcher:
                     else:
                         self._bias_jump_streak = 0
                 self._bias_samples.append(bias)
-                med_bias = float(statistics.median(self._bias_samples))
-                # 偏差 <= 2 ms（室外锁星/守时正常态）直接保留硬件原始高精度时间戳；
-                # 偏差 > 2 ms（室内冷启动未授时 MCU 漂移）自动平移回 Linux CLOCK_REALTIME 对齐 PTP 雷达。
+                est_bias = self._estimate_bias_locked()
+                # 偏差 <= deadband（默认 4 ms，覆盖正常调度抖动）直接保留硬件原始高精度时间戳；
+                # 偏差 > deadband（室内未授时 MCU 漂移，如 ~13 ms）自动平移回 Linux CLOCK_REALTIME。
                 self._effective_bias_s = (
-                    0.0 if abs(med_bias) <= self.bias_deadband_s else med_bias
+                    0.0 if abs(est_bias) <= self.bias_deadband_s else est_bias
                 )
 
             eff_s = raw_s + self._effective_bias_s
@@ -274,6 +286,14 @@ class SyncPulseMatcher:
             if not self._pulses or eff_s > self._pulses[-1] + 1e-6:
                 self._pulses.append(eff_s)
             return True
+
+    def _estimate_bias_locked(self) -> float:
+        ordered = sorted(self._bias_samples)
+        if not ordered:
+            return 0.0
+        if len(ordered) < 5:
+            return float(ordered[0])
+        return float(ordered[1])
 
     def _reset_locked(self) -> None:
         self._pulses.clear()

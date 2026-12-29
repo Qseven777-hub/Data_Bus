@@ -423,7 +423,7 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
                 encoding="utf-8"
             )
         )
-        self.assertEqual(int(cam_3cam_yaml["algorothm_hz"]), 10)
+        self.assertEqual(int(cam_3cam_yaml.get("algorithm_hz", cam_3cam_yaml.get("algorothm_hz"))), 10)
 
         cfg = load_config("clamp_newcar", apply_runtime_overrides=False)
         cfg.cameras = [cfg.cameras[0]]  # front_cam 1920x1080

@@ -30,6 +30,7 @@ class UploadManager:
         self._cancelled_ids: Set[str] = set()
 
         self.paused: bool = False
+        self._recording_paused: bool = False
         self.active_episode_id: Optional[str] = None
         self.current_speed_mbps: float = 0.0
         self.last_message: str = ""
@@ -117,9 +118,18 @@ class UploadManager:
         self.paused = bool(paused)
         self._wake_evt.set()
 
+    def set_recording_active(self, active: bool) -> None:
+        """Pause background tar/SHA256/HTTP uploads while an episode is actively recording."""
+        flag = bool(active)
+        if self._recording_paused != flag:
+            self._recording_paused = flag
+            if flag:
+                self.last_message = "采集中已自动暂停后台上传，结束后自动恢复"
+            self._wake_evt.set()
+
     def _worker_loop(self) -> None:
         while not self._stop_evt.is_set():
-            if self.paused:
+            if self.paused or self._recording_paused:
                 self._wake_evt.wait(timeout=1.0)
                 self._wake_evt.clear()
                 continue
@@ -174,11 +184,23 @@ class UploadManager:
                     episode_dir=ep_dir,
                     vehicle_id=str(candidate.get("vehicle_id", self.cfg.vehicle_id)),
                     progress_cb=_on_progress,
-                    cancel_check=lambda: self._stop_evt.is_set() or self.is_cancelled(ep_id),
+                    cancel_check=lambda: (
+                        self._stop_evt.is_set()
+                        or self.is_cancelled(ep_id)
+                        or self._recording_paused
+                        or self.paused
+                    ),
                 )
                 if self.is_cancelled(ep_id) or self.store.get_episode(ep_id) is None:
                     self._purge_episode_cache(ep_id)
                     self.last_message = f"已取消上传 {ep_id}"
+                elif self._recording_paused or self.paused:
+                    self.store.defer_upload_to_pending(ep_id)
+                    self.last_message = (
+                        "采集中已自动暂停后台上传，结束后自动恢复"
+                        if self._recording_paused
+                        else f"已暂停上传 {ep_id}"
+                    )
                 else:
                     uploaded_bytes = int(res.get("uploaded_bytes", candidate.get("size_bytes", 0)))
                     self.store.mark_upload_completed(ep_id, target_url, uploaded_bytes)
@@ -193,10 +215,21 @@ class UploadManager:
                     )
             except Exception as exc:
                 if (
-                    isinstance(exc, UploadCancelledError)
-                    or self.is_cancelled(ep_id)
+                    self.is_cancelled(ep_id)
                     or self.store.get_episode(ep_id) is None
                 ):
+                    self._purge_episode_cache(ep_id)
+                    self.last_message = f"已取消上传 {ep_id}"
+                elif isinstance(exc, UploadCancelledError) and (
+                    self._recording_paused or self.paused or self._stop_evt.is_set()
+                ):
+                    self.store.defer_upload_to_pending(ep_id)
+                    self.last_message = (
+                        "采集中已自动暂停后台上传，结束后自动恢复"
+                        if self._recording_paused
+                        else f"已暂停上传 {ep_id}"
+                    )
+                elif isinstance(exc, UploadCancelledError):
                     self._purge_episode_cache(ep_id)
                     self.last_message = f"已取消上传 {ep_id}"
                 else:
@@ -215,6 +248,7 @@ class UploadManager:
         return {
             "auto_upload": self.cfg.upload.auto_upload,
             "paused": self.paused,
+            "recording_paused": self._recording_paused,
             "target_url": self.cfg.upload.target_url,
             "active_episode_id": active_id,
             "speed_mbps": self.current_speed_mbps if active_id else 0.0,

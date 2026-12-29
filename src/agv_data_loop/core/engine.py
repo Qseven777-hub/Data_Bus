@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
+
 from ..catalog.sqlite_store import SQLiteEpisodeStore, normalize_tags
 from ..collectors.base import BaseCollector
 from ..collectors.can_chassis import ChassisCanCollector
@@ -382,6 +384,7 @@ class DataLoopEngine:
             return self._active_recorder is not None
 
     def _set_collectors_recording_mode(self, active: bool) -> None:
+        self.upload_manager.set_recording_active(active)
         if self.raw_can_collector is not None:
             self.raw_can_collector.set_recording_active(active)
         if not self.cfg.simulation_mode:
@@ -425,6 +428,7 @@ class DataLoopEngine:
 
         with self._rec_lock:
             if self._reconfiguring_cameras:
+                self._set_collectors_recording_mode(False)
                 return {
                     "ok": False,
                     "error": "正在切换相机通道配置，请稍候 1 秒后再开始采集。",
@@ -522,7 +526,7 @@ class DataLoopEngine:
                     if (
                         (last_m is None or m_sample.timestamp > last_m + 1e-6)
                         and (last_s is None or m_sample.timestamp > last_s + 1e-6)
-                        and (last_s is None or (m_sample.timestamp - last_s) >= 0.85 * period)
+                        and (last_s is None or (m_sample.timestamp - last_s) >= 0.45 * period)
                         and abs(wall_probe - m_sample.timestamp) <= max(1.0, 3.0 * period)
                     ):
                         master_ready = True
@@ -532,36 +536,10 @@ class DataLoopEngine:
                 self._stop_evt.wait(max(0.001, wait_s))
                 continue
 
-            # 若主传感器先于 CAN/INS 右边界到达（正常 V4L2 有 ~35ms 读出延迟通常无需等待），
-            # 最多微等至 (master_ts + 45ms) 凑齐右边界样本以达成 ~100% 亚毫秒区间插值。
-            if (
-                master_ready
-                and self.cfg.alignment.interpolate_states
-                and not self.cfg.simulation_mode
-                and m_sample is not None
-            ):
-                target_slot_t = m_sample.timestamp
-                age_s = time.time() - target_slot_t
-                wait_budget_s = min(0.022, 0.045 - age_s)
-                if wait_budget_s > 0.001:
-                    deadline_mono = time.monotonic() + wait_budget_s
-                    interp_names = [
-                        n for n in ("chassis", "arm", "action_cmd", "imu", "rtk", "localization")
-                        if n in self.buffers
-                    ]
-                    while not self._stop_evt.is_set() and time.monotonic() < deadline_mono:
-                        all_bracketed = True
-                        probe_now = time.time()
-                        for n in interp_names:
-                            b = self.buffers[n]
-                            ls = b.latest_sample()
-                            # 仅等待近 0.2s 内活跃在线的流，避免离线流拖慢节拍
-                            if ls is not None and (probe_now - ls.timestamp) <= 0.2 and ls.timestamp < target_slot_t:
-                                all_bracketed = False
-                                break
-                        if all_bracketed:
-                            break
-                        self._stop_evt.wait(0.002)
+            # 若主相机先于同触发边沿的左右相机或 CAN/INS 右边界到达，做有界微等（<=32ms 且不晚于 slot+75ms）
+            # 以凑齐同边沿三目帧（消除左/右相机 hold 复读）和 CAN/INS 亚毫秒区间插值。
+            if master_ready and m_sample is not None and master_name:
+                self._wait_for_slot_siblings(m_sample.timestamp, master_name)
 
             wall_now = time.time()
             frame_anchor: Optional[str] = None
@@ -609,6 +587,59 @@ class DataLoopEngine:
                 next_fallback = max(after_mono, next_fallback + period)
             elif not master_ready:
                 next_fallback = max(after_mono + poll_interval, next_fallback + period)
+
+    def _wait_for_slot_siblings(self, target_slot_t: float, master_name: str) -> None:
+        """Bounded micro-wait so peer hw-synced cameras & CAN/INS bracket `target_slot_t`."""
+        age_s = time.time() - target_slot_t
+        wait_budget_s = min(0.032, 0.075 - age_s)
+        if wait_budget_s <= 0.001:
+            return
+
+        peer_cams = [
+            cname for cname in list(self.camera_buffers.keys()) if cname != master_name
+        ]
+        interp_names = (
+            [
+                n
+                for n in ("chassis", "arm", "action_cmd", "imu", "rtk", "localization")
+                if n in self.buffers
+            ]
+            if (self.cfg.alignment.interpolate_states and not self.cfg.simulation_mode)
+            else []
+        )
+        if not peer_cams and not interp_names:
+            return
+
+        deadline_mono = time.monotonic() + wait_budget_s
+        while not self._stop_evt.is_set() and time.monotonic() < deadline_mono:
+            all_ready = True
+            probe_now = time.time()
+            for cname in peer_cams:
+                cbuf = self.camera_buffers.get(cname)
+                if cbuf is None:
+                    continue
+                ls = cbuf.latest_sample()
+                # 仅等待近 0.45s 内活跃在线的同组相机完成同一触发边沿的 cap.retrieve()
+                if (
+                    ls is not None
+                    and (probe_now - ls.timestamp) <= 0.45
+                    and ls.timestamp < (target_slot_t - 0.015)
+                ):
+                    all_ready = False
+                    break
+            if all_ready and interp_names:
+                for n in interp_names:
+                    b = self.buffers.get(n)
+                    if b is None:
+                        continue
+                    ls = b.latest_sample()
+                    # 仅等待近 0.2s 内活跃在线的流，避免离线流拖慢节拍
+                    if ls is not None and (probe_now - ls.timestamp) <= 0.2 and ls.timestamp < target_slot_t:
+                        all_ready = False
+                        break
+            if all_ready:
+                break
+            self._stop_evt.wait(0.002)
 
     def _finalizer_loop(self) -> None:
         while True:
@@ -661,6 +692,15 @@ class DataLoopEngine:
                         return decode_ros_compressed_image_msg(raw, target_w, target_h)
                     except Exception:
                         pass
+                elif (
+                    cam_name in self.v4l2_collectors
+                    and sample.decoder is not None
+                    and isinstance(raw, np.ndarray)
+                    and raw.ndim == 3
+                    and raw.shape[2] == 3
+                ):
+                    small_bgr = resize_rgb_nearest(raw, target_w, target_h)
+                    return np.ascontiguousarray(small_bgr[:, :, ::-1], dtype=np.uint8)
 
         decoded = sample.decode()
         if decoded is None:
@@ -1395,7 +1435,7 @@ class DataLoopEngine:
             if self.cfg.can_ins.enabled and not by_name.get("imu", {}).get("online"):
                 can_offline.append(f"惯导({self.cfg.can_ins.channel})")
             if can_offline:
-                can_st = inspect_can_status(self.cfg)
+                can_st = inspect_can_status(self.cfg, allow_subprocess=not self.is_recording())
                 hints.append(
                     {
                         "level": "warn",
@@ -1718,7 +1758,7 @@ class DataLoopEngine:
                 "simulator": self.sim_collector.status() if self.sim_collector else None,
             },
             "upload": self.upload_manager.status(),
-            "can": inspect_can_status(self.cfg),
+            "can": inspect_can_status(self.cfg, allow_subprocess=not rec_info["recording"]),
             "perception": self.perception_launcher.status(),
             "catalog_stats": self.store.get_stats(self.cfg.storage.resolved_root(self.base_dir)),
             "master_sensor": self.aligner.master_sensor,

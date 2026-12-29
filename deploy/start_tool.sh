@@ -230,13 +230,14 @@ PY
     echo "------------------------------------"
 fi
 
-# 6. 降低数采进程 CPU / IO 优先级，礼让实车控制与感知进程
+# 6. 默认保持正常 CPU/IO 调度优先级，避免采集线程被桌面/浏览器/雷达驱动饿死导致 10Hz 掉帧；
+# 如需在重载实车上手动限权，可通过 AGV_LOOP_NICE / AGV_LOOP_IONICE_LEVEL 显式覆盖。
 NICE_PREFIX=()
-if command -v ionice >/dev/null 2>&1; then
-    NICE_PREFIX+=(ionice -c 2 -n 7)
+if [ -n "${AGV_LOOP_IONICE_LEVEL:-}" ] && command -v ionice >/dev/null 2>&1; then
+    NICE_PREFIX+=(ionice -c 2 -n "${AGV_LOOP_IONICE_LEVEL}")
 fi
-if command -v nice >/dev/null 2>&1; then
-    NICE_PREFIX+=(nice -n 10)
+if [ -n "${AGV_LOOP_NICE:-}" ] && [ "${AGV_LOOP_NICE}" != "0" ] && command -v nice >/dev/null 2>&1; then
+    NICE_PREFIX+=(nice -n "${AGV_LOOP_NICE}")
 fi
 
 if [ "${IS_BACKGROUND}" = "1" ]; then

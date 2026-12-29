@@ -491,6 +491,7 @@ class V4l2CameraCollector(BaseCollector):
                     rec_hz = self._recording_target_hz()
                     if rec_hz is None:
                         last_sync_slot = None
+                        last_retrieved_trig_ts = None
                     min_interval = self._target_retrieve_interval_s(now_mono)
                     next_sync_slot = last_sync_slot
                     if self.signal_ok:

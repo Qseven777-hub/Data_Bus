@@ -31,10 +31,16 @@ def compute_dir_size(path: Path) -> int:
     return total
 
 
-def sha256_file(path: Path, chunk_size: int = 2 * 1024 * 1024) -> str:
+def sha256_file(
+    path: Path,
+    chunk_size: int = 2 * 1024 * 1024,
+    cancel_check: Optional[CancelCheck] = None,
+) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as fp:
         while True:
+            if cancel_check is not None and cancel_check():
+                raise UploadCancelledError(f"Checksum cancelled for {path.name}")
             blk = fp.read(chunk_size)
             if not blk:
                 break
@@ -64,7 +70,7 @@ def create_episode_tar(
         if cancel_check is not None and cancel_check():
             raise UploadCancelledError(f"Upload cancelled for {ep_name}")
         tmp_tar.replace(tar_path)
-        return sha256_file(tar_path)
+        return sha256_file(tar_path, cancel_check=cancel_check)
     except UploadCancelledError:
         tmp_tar.unlink(missing_ok=True)
         tar_path.unlink(missing_ok=True)

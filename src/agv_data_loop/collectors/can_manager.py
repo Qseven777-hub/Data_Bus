@@ -13,12 +13,25 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..config import AppConfig
 
 _SAFE_IFACE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,16}$")
+_BITRATE_CACHE_LOCK = threading.Lock()
+# channel -> (mono_ts, bitrate, up)
+_BITRATE_CACHE: Dict[str, Tuple[float, Optional[int], bool]] = {}
+
+
+def clear_can_status_cache(channel: Optional[str] = None) -> None:
+    with _BITRATE_CACHE_LOCK:
+        if channel is None:
+            _BITRATE_CACHE.clear()
+        else:
+            _BITRATE_CACHE.pop(channel, None)
 
 
 def required_can_channels(cfg: AppConfig) -> List[Dict[str, Any]]:
@@ -46,8 +59,27 @@ def required_can_channels(cfg: AppConfig) -> List[Dict[str, Any]]:
     return list(seen.values())
 
 
-def inspect_single_can_interface(channel: str) -> Dict[str, Any]:
-    """Inspect a single Linux SocketCAN network interface without elevated privileges."""
+def _read_sysfs_iface_up(sysfs_dir: Path, operstate: str) -> Optional[bool]:
+    """Read Linux `IFF_UP` (bit 0) directly from `/sys/class/net/<iface>/flags` with zero fork()."""
+    try:
+        raw = (sysfs_dir / "flags").read_text(encoding="utf-8").strip()
+        return bool(int(raw, 0) & 0x1)
+    except (OSError, ValueError):
+        if operstate in ("up", "unknown"):
+            return operstate == "up"
+        return None
+
+
+def inspect_single_can_interface(
+    channel: str,
+    allow_subprocess: bool = True,
+    bitrate_cache_ttl_s: float = 60.0,
+) -> Dict[str, Any]:
+    """Inspect a single Linux SocketCAN network interface without elevated privileges.
+
+    Reads `IFF_UP` directly from sysfs and caches `ip -details` bitrate queries so
+    1 Hz UI polling never forks a multi-GB Python/OpenCV/DDS process during capture.
+    """
     if not _SAFE_IFACE_RE.match(channel):
         return {"channel": channel, "exists": False, "up": False, "operstate": "invalid", "bitrate": None}
     if os.name == "nt":
@@ -62,9 +94,25 @@ def inspect_single_can_interface(channel: str) -> Dict[str, Any]:
         except OSError:
             operstate = "unknown"
 
-    up = False
+    sysfs_up = _read_sysfs_iface_up(sysfs_dir, operstate) if exists else False
+    up = bool(sysfs_up) if sysfs_up is not None else False
     bitrate: Optional[int] = None
-    if exists and shutil.which("ip"):
+
+    now_mono = time.monotonic()
+    need_ip_probe = False
+    if exists:
+        with _BITRATE_CACHE_LOCK:
+            cached = _BITRATE_CACHE.get(channel)
+        if cached is not None and cached[2] == up:
+            bitrate = cached[1]
+            if (now_mono - cached[0]) >= max(1.0, float(bitrate_cache_ttl_s)):
+                need_ip_probe = True
+        else:
+            need_ip_probe = True
+    else:
+        clear_can_status_cache(channel)
+
+    if exists and allow_subprocess and (need_ip_probe or sysfs_up is None) and shutil.which("ip"):
         try:
             out = subprocess.check_output(
                 ["ip", "-details", "link", "show", channel],
@@ -77,12 +125,12 @@ def inspect_single_can_interface(channel: str) -> Dict[str, Any]:
                 flags = first_line.split("<", 1)[1].split(">", 1)[0].split(",")
                 up = "UP" in flags
             m_rate = re.search(r"\bbitrate\s+(\d+)", out)
-            if m_rate:
-                bitrate = int(m_rate.group(1))
+            bitrate = int(m_rate.group(1)) if m_rate else None
+            with _BITRATE_CACHE_LOCK:
+                _BITRATE_CACHE[channel] = (now_mono, bitrate, up)
         except Exception:
-            up = operstate == "up"
-    elif exists:
-        up = operstate == "up"
+            if sysfs_up is None:
+                up = operstate == "up"
 
     return {
         "channel": channel,
@@ -93,12 +141,14 @@ def inspect_single_can_interface(channel: str) -> Dict[str, Any]:
     }
 
 
-def inspect_can_status(cfg: AppConfig) -> Dict[str, Any]:
+def inspect_can_status(cfg: AppConfig, allow_subprocess: bool = True) -> Dict[str, Any]:
     reqs = required_can_channels(cfg)
     supported = os.name != "nt" and not cfg.simulation_mode
     interfaces: List[Dict[str, Any]] = []
     for item in reqs:
-        info = inspect_single_can_interface(item["channel"])
+        info = inspect_single_can_interface(
+            item["channel"], allow_subprocess=allow_subprocess
+        )
         info["target_bitrate"] = item["bitrate"]
         info["roles"] = item["roles"]
         interfaces.append(info)
@@ -193,7 +243,8 @@ def bring_up_can_interfaces(
             capture_output=True,
             text=True,
         )
-        if proc.returncode == 0 or inspect_single_can_interface(ch)["up"]:
+        clear_can_status_cache(ch)
+        if proc.returncode == 0 or inspect_single_can_interface(ch, bitrate_cache_ttl_s=0.0)["up"]:
             started.append(f"{ch}@{bitrate // 1000}kbps")
         else:
             err_txt = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()

@@ -402,6 +402,21 @@ class SQLiteEpisodeStore:
             )
             self._conn.commit()
 
+    def defer_upload_to_pending(self, episode_id: str) -> bool:
+        """Return an in-flight `UPLOADING` episode back to `PENDING` when paused for recording."""
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE episodes
+                SET upload_status = 'PENDING',
+                    updated_at = ?
+                WHERE episode_id = ? AND upload_status = 'UPLOADING' AND local_deleted = 0
+                """,
+                (time.time(), episode_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
     def reset_upload_for_retry(self, episode_id: str) -> bool:
         with self._lock:
             cur = self._conn.execute(
@@ -512,6 +527,9 @@ class SQLiteEpisodeStore:
                     meta = json.loads(meta_path.read_text(encoding="utf-8"))
                     meta["tags"] = clean_tags
                     meta["operator_note"] = clean_note
+                    task_lang = str((meta.get("task_context") or {}).get("language_instruction") or "").strip()
+                    if not task_lang:
+                        meta["language_instruction"] = clean_note
                     ctx = meta.setdefault("context", {})
                     if clear_e_stop:
                         ctx["e_stop_count"] = 0
