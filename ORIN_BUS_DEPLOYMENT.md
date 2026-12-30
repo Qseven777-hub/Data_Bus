@@ -55,7 +55,7 @@ bash start.sh --stop                                        # 停止
   - `roslaunch localization gps.launch`（can0 惯导 → `/gps_imu`）
   - `rosrun wirecontrol wirecontrol_sub.py`（can1 底盘反馈 → `/ToControl_msg`、`/Power_msg`、`/State_msg`、`/Break_msg`、`/Engine_msg`、`/Driving_msg`、`/MileMeter_msg`）
   - 4 路相机：`scripts/ros1_camera_pub4.py`（ROS1 V4L2 多相机节点，发布 `/camera0~3/color/image_raw` + `camera_info`；原 ROS1 camera_dev 依赖缺失的 OpenCV 4.5 库且为全局单设备参数）
-- 已录制全量包：`/home/nvidia/work/ros_bags/lictruck_full_20261230_173509.bag`（8.2s，2.3GB，12282 条；含 5 雷达 + 4 相机 + GPS/IMU + 7 个线控反馈话题）。本机副本位于 `/home/q/gqzl/Data_Bus/lictruck_vehicle_data/`。
+- 公交车 ROS1 全量包：`/home/nvidia/work/ros_bags/bus_full_20261230_184759.bag`（9.1s，2.6GB，13719 条；含 5 雷达 @~10Hz + 4 相机 @~10Hz + `/gps_imu` @~310Hz + 7 个线控反馈话题 @~151Hz；SHA256 `67e1a59f7996f83452c09f31fdfbb5d66055969902041b7be050e99b18b2fbf2`）。
 
 ## 6. 蒲公英（pgyvpn）组网
 
