@@ -1597,13 +1597,15 @@ class DataLoopEngine:
         groups: List[Dict[str, Any]] = []
 
         if self.cfg.can_chassis.enabled:
-            c_ok = bool(by_name.get("chassis", {}).get("online")) and bool(
-                by_name.get("arm", {}).get("online")
+            # 矿卡 (lictruck) 没有夹抱门架/属具总线，只要求底盘反馈在线
+            needs_arm = str(self.cfg.can_chassis.protocol).lower() != "lictruck"
+            c_ok = bool(by_name.get("chassis", {}).get("online")) and (
+                (not needs_arm) or bool(by_name.get("arm", {}).get("online"))
             )
             groups.append(
                 {
                     "key": "chassis",
-                    "label": "底盘与夹臂",
+                    "label": "底盘与夹臂" if needs_arm else "底盘(线控)",
                     "ready": c_ok,
                     "detail": "正常" if c_ok else "未连上",
                 }

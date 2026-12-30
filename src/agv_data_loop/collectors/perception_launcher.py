@@ -432,8 +432,18 @@ class PerceptionLauncher:
                 if rmw == "rmw_cyclonedds_cpp" and dds_cfg is not None:
                     extra_exports += f"export CYCLONEDDS_URI='{dds_cfg}'; "
                 hook_so = _find_dds_asset(install_dir.parent, "socket_hook.so", base_dir=self.base_dir)
-                if name == "rslidar_sdk" and hook_so is not None:
-                    extra_exports += f"export LD_PRELOAD='{hook_so}'; "
+                if name == "rslidar_sdk":
+                    if hook_so is not None:
+                        extra_exports += f"export LD_PRELOAD='{hook_so}'; "
+                    profile_cfg_name = f"config_{self.cfg.profile_name}.yaml"
+                    rs_cfg_candidates = [
+                        install_dir / "rslidar_sdk" / "share" / "rslidar_sdk" / "config" / profile_cfg_name,
+                        ws / "src" / "rslidar_sdk" / "config" / profile_cfg_name,
+                    ]
+                    for _rs_cfg in rs_cfg_candidates:
+                        if _rs_cfg.is_file():
+                            extra_exports += f"export AGV_RSLIDAR_CONFIG='{_rs_cfg}'; "
+                            break
 
                 ros_distro_setup = (
                     "source /opt/ros/foxy/setup.bash >/dev/null 2>&1 || "

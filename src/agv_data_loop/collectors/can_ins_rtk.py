@@ -275,7 +275,7 @@ class InsRtkCanCollector(BaseCollector):
     def expected_can_ids(self) -> List[int]:
         if self._dbc is not None:
             return sorted(self._dbc.messages.keys())
-        return [800, 801, 802, 803, 805, 806, 807, 809, 810, 812, 813, 814]
+        return [797, 798, 799, 800, 801, 802, 803, 805, 806, 807, 809, 810, 812, 813, 814]
 
     def set_recording_active(self, active: bool) -> None:
         with self._lock:
@@ -349,7 +349,7 @@ class InsRtkCanCollector(BaseCollector):
                 self._ay_mps2 = -ax_g * GRAVITY_MPS2
                 self._az_mps2 = -az_g * GRAVITY_MPS2
 
-            elif can_id == 810:  # 0x32A Heading / Pitch / Roll -> vehicle body frame (can_parser_node.cpp)
+            elif can_id in (810, 797):  # 0x32A / 0x31D Heading / Pitch / Roll -> vehicle body frame (can_parser_node.cpp)
                 self._heading_deg = self._extract_uint(payload, 0, 16) * 0.01
                 huace_pitch_deg = self._extract_sint(payload, 16, 16) * 0.01
                 huace_roll_deg = self._extract_sint(payload, 32, 16) * 0.01
@@ -365,10 +365,10 @@ class InsRtkCanCollector(BaseCollector):
                 self._wy_rad_s = gx * DEG_TO_RAD
                 self._wz_rad_s = gz * DEG_TO_RAD
 
-            elif can_id == 813:  # 0x32D Longitude
+            elif can_id in (813, 798):  # 0x32D / 0x31E Longitude
                 self._pos_lon = self._extract_sint(payload, 0, 64) * 1e-8
 
-            elif can_id == 814:  # 0x32E Latitude (completes GNSS position cycle)
+            elif can_id in (814, 799):  # 0x32E / 0x31F Latitude (completes GNSS position cycle)
                 self._pos_lat = self._extract_sint(payload, 0, 64) * 1e-8
                 emit_rtk = True
 

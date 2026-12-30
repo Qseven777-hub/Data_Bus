@@ -17,7 +17,7 @@ import numpy as np
 from ..config import CanChassisConfig, resolve_dbc_path
 from ..core.ring_buffer import SensorRingBuffer
 from .base import BaseCollector, RateMeter
-from .can_utils import DbcRuleSet, SocketCanReader
+from .can_utils import CAN_EFF_FLAG, CAN_EFF_MASK, DbcRuleSet, SocketCanReader
 
 
 # Standardized 13-D wire-control command vector (`action_cmd`):
@@ -209,6 +209,9 @@ class ChassisCanCollector(BaseCollector):
     def expected_can_ids(self) -> List[int]:
         if self._dbc is not None:
             return sorted(self._dbc.messages.keys())
+        if self.cfg.protocol == "lictruck":
+            # 29-bit extended frames: kernel filter/callback keep CAN_EFF_FLAG
+            return [CAN_EFF_FLAG | 0x0C01A5A7, CAN_EFF_FLAG | 0x0C02A5A7]
         if self.cfg.protocol == "jiabao_old":
             return [0x201, 0x202, 0x203, 0x204, 0x206, 0x209, 0x210, 0x220, 0x221]
         return [0x201, 0x202, 0x203, 0x204, 0x215, 0x210, 0x220, 0x230, 0x240]
@@ -237,7 +240,25 @@ class ChassisCanCollector(BaseCollector):
         push_cmd = False
 
         with self._lock:
-            if self._dbc is not None:
+            if self.cfg.protocol == "lictruck":
+                # LicTruck 矿卡底盘反馈 (can1 @ 250k, DBC NewZt_zhd_1005.dbc, 29-bit extended IDs)
+                cid = int(can_id) & CAN_EFF_MASK
+                if cid == 0x0C01A5A7:  # Steer_Feedback
+                    raw_steer = struct.unpack_from("<H", payload, 0)[0]
+                    self._steering_deg = float(raw_steer) * 0.1 - 1575.0
+                    push_chassis = True
+                elif cid == 0x0C02A5A7:  # Drive_Feedback
+                    gear_raw = int(payload[0] & 0x03)             # Gear_signal bits0..1
+                    acc_pedal_pct = float(payload[1]) * 0.4       # ACC_pedal bits8..15 (%)
+                    v_speed_kmh = float(payload[3]) * 0.5         # V_speed bits24..31 (km/h)
+                    state_bits = int(payload[4])
+                    self._speed_mps = v_speed_kmh / 3.6
+                    self._gear = -1 if gear_raw == 2 else gear_raw
+                    self._throttle_pct = acc_pedal_pct
+                    self._drive_mode = int((state_bits >> 4) & 0x03)  # Veh_running_state bits36..37
+                    self._e_stop = 1 if ((state_bits >> 6) & 0x03) != 0 else 0  # Emergency_break bits38..39
+                    push_chassis = True
+            elif self._dbc is not None:
                 vals = self._dbc.decode_frame(can_id, payload)
                 if vals:
                     if "steering_deg" in vals:

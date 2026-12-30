@@ -1,0 +1,173 @@
+# ============================================================================
+# LicTruck 矿卡实车 (Orin 域控) —— 独立数据闭环采集配置
+# 依据 2026-12-30 实车勘察结果适配：
+# - CAN0 @500k : 华测/星网宇达 GPS-INS 总线 (HuaCe_620.dbc 报文 0x31D/0x31E/0x31F/0x320~0x32C, Little-Endian)
+# - CAN1 @250k : 矿卡线控/底盘反馈总线 (NewZt_zhd_1005.dbc, 29-bit 扩展帧 0x0C01A5A7 / 0x0C02A5A7)
+# - 相机       : 4 路 GMSL ar0233yuv 1920x1080@30fps (/dev/video0~3, UYVY), V4L2 直采
+# - 激光雷达   : 5 路速腾 RoboSense (192.168.193.200~204 -> 本机 192.168.193.102, UDP 2200~2204 / DIFOP 3200~3204)
+#                RS80(中) + 4x RSBP(前/后/左/右), 由内置 driver_ws/rslidar_sdk (ROS2 Foxy) 解码后以 ROS2 话题订阅
+# - 存储       : eMMC 根分区仅 ~12G 可用，数据与代码目录均放 NVMe (/home/nvidia/work)
+# ============================================================================
+vehicle_id: "lic_truck_01"
+profile_name: "lictruck_orin"
+ros2_rmw: "rmw_fastrtps_cpp"     # 本机仅安装 rmw_fastrtps_cpp (未安装 rmw_cyclonedds_cpp)
+ros2_prefer_best_effort: false
+perception_workspace_dir: ""
+auto_bringup_sensors: true
+simulation_mode: false
+
+can_chassis:
+  enabled: true
+  channel: "can1"
+  bitrate: 250000
+  protocol: "lictruck"          # NewZt_zhd_1005.dbc: Steer_Feedback / Drive_Feedback
+  fork_wheel_offset_mm: 330.0
+  clamp_base_mm: 610.0
+  tolerance_ms: 100.0
+
+can_ins:
+  enabled: true
+  channel: "can0"
+  bitrate: 500000
+  protocol: "huace_ins_le"      # HuaCe_620.dbc Little-Endian (0x31D/0x31E/0x31F/0x320~0x32C)
+  leap_seconds: 18.0
+  compute_localization: true
+  world_origin_utm: [526733.0, 4316017.0, 0.0]   # LicTruck ConfigFile/yaml/base.yaml offset_x / offset_y
+  lever_arm_offset_m: [0.0, 0.0]
+  tolerance_ms: 100.0
+
+cameras:
+  - name: "camera0"
+    enabled: true
+    source: "v4l2"
+    topic: "/camera0/color/image_raw"
+    msg_type: "Image"
+    device: "/dev/video0"
+    width: 1920
+    height: 1080
+    fps: 30
+    undistort: false
+    intrinsics: [1216.93, 1157.37, 906.616033, 557.282953]
+    dist_coeffs: [-0.477334, 0.219293, -0.004792, 0.006841, 0.0]
+    tolerance_ms: 150.0
+
+  - name: "camera1"
+    enabled: true
+    source: "v4l2"
+    topic: "/camera1/color/image_raw"
+    msg_type: "Image"
+    device: "/dev/video1"
+    width: 1920
+    height: 1080
+    fps: 30
+    undistort: false
+    intrinsics: [579.296727, 583.838384, 915.096976, 530.429706]
+    dist_coeffs: [-0.171071, 0.017725, -0.000011, 0.001274, 0.0]
+    tolerance_ms: 150.0
+
+  - name: "camera2"
+    enabled: true
+    source: "v4l2"
+    topic: "/camera2/color/image_raw"
+    msg_type: "Image"
+    device: "/dev/video2"
+    width: 1920
+    height: 1080
+    fps: 30
+    undistort: false
+    intrinsics: [553.302141, 556.802515, 914.239210, 540.558004]
+    dist_coeffs: [-0.172042, 0.018433, -0.001179, 0.000924, 0.0]
+    tolerance_ms: 150.0
+
+  - name: "camera3"
+    enabled: true
+    source: "v4l2"
+    topic: "/camera3/color/image_raw"
+    msg_type: "Image"
+    device: "/dev/video3"
+    width: 1920
+    height: 1080
+    fps: 30
+    undistort: false
+    intrinsics: [593.330633, 595.052364, 919.287213, 509.986105]
+    dist_coeffs: [-0.187418, 0.022287, 0.001457, -0.000726, 0.0]
+    tolerance_ms: 150.0
+
+lidars:
+  - name: "middle_lidar"
+    enabled: true
+    source: "ros2"
+    topic: "/rslidar/middle/rslidar_points"
+    max_points: 0
+    tolerance_ms: 120.0
+
+  - name: "front_lidar"
+    enabled: true
+    source: "ros2"
+    topic: "/rslidar/front/rslidar_points"
+    max_points: 0
+    tolerance_ms: 120.0
+
+  - name: "back_lidar"
+    enabled: true
+    source: "ros2"
+    topic: "/rslidar/back/rslidar_points"
+    max_points: 0
+    tolerance_ms: 120.0
+
+  - name: "left_lidar"
+    enabled: true
+    source: "ros2"
+    topic: "/rslidar/left/rslidar_points"
+    max_points: 0
+    tolerance_ms: 120.0
+
+  - name: "right_lidar"
+    enabled: true
+    source: "ros2"
+    topic: "/rslidar/right/rslidar_points"
+    max_points: 0
+    tolerance_ms: 120.0
+
+alignment:
+  rate_hz: 10.0
+  master_sensor: "camera0"
+  fallback_to_clock: true
+  record_mode: "full"
+  takeover_window_seconds: 3.0
+  max_episode_seconds: 300.0
+  flush_every_frames: 50
+  video_backend: "auto"
+  video_width: 960
+  video_height: 540
+  keyframe_interval_s: 0.0
+  lidar_dtype: "float16"
+  enable_raw_streams: true
+  enable_raw_can: true
+  interpolate_states: true
+
+storage:
+  root_dir: "/home/nvidia/work/agv_data_store"
+  max_disk_usage_pct: 85.0
+  max_local_gb: 0.0
+  protect_important_on_gc: true
+
+upload:
+  auto_upload: true
+  target_url: "http://60.28.24.166:9089"
+  chunk_size_mb: 10
+  max_retries: 5
+  timeout_sec: 30.0
+  bandwidth_limit_mbps: 0.0
+  delete_archive_after_upload: true
+  presets:
+    - label: "云服务器 HTTP 断点续传 (60.28.24.166)"
+      url: "http://60.28.24.166:9089"
+    - label: "车载外接移动硬盘 /U盘 (/media/usb)"
+      url: "file:///media/usb/agv_episodes"
+    - label: "NVMe 本地导出目录"
+      url: "file:///home/nvidia/work/agv_uploads"
+
+web:
+  host: "0.0.0.0"
+  port: 8088

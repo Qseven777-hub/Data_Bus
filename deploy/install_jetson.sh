@@ -123,6 +123,7 @@ echo "[6/6] 生成 systemd 服务文件..."
 RENDERED_SERVICE="/tmp/agv-data-loop.service"
 sed -e "s|/opt/agv_data_loop|${PROJECT_DIR}|g" \
     -e "s|Environment=AGV_PROFILE=.*|Environment=AGV_PROFILE=${PROFILE}|g" \
+    -e "s|^User=.*|User=${TARGET_USER}|g" \
     "${SCRIPT_DIR}/agv-data-loop.service" > "${RENDERED_SERVICE}"
 
 if [ "${ENABLE_SERVICE}" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
