@@ -1,12 +1,12 @@
 # ============================================================================
-# LicTruck 矿卡 (Orin 域控) 实车传感器布局与内外参快照
-# 数据来源 (2026-12-30 从实车 /home/nvidia/work/LicTruck 读取)：
-#   - 相机内参: LicTruck/src/camera_dev/config/camera_dev_params_0~3.yaml
-#   - 雷达外参: LicTruck/src/perception/lidarObstacleDetect/config/lidar_detection_track.yaml
-#   - 车体尺寸/map 原点: LicTruck/ConfigFile/yaml/base.yaml
-# 注意：LicTruck 配置中未提供相机-车体/相机-雷达外参标定，camera_extrinsics 留空。
+# 公交车 (Orin 域控) 实车传感器布局与内外参快照
+# 数据来源 (2026-12-30 从实车配置读取)：
+#   - 相机内参: camera_dev_params_0~3.yaml
+#   - 雷达外参: lidarObstacleDetect/config/lidar_detection_track.yaml
+#   - 车体尺寸/map 原点: ConfigFile/yaml/base.yaml
+# 注意：现有配置中未提供相机-车体/相机-雷达外参标定，camera_extrinsics 留空。
 # ============================================================================
-vehicle_model: "lictruck_mining_truck"
+vehicle_model: "bus_orin"
 images_undistorted_by_driver: false
 
 vehicle_geometry:
@@ -126,10 +126,7 @@ lidar_rig:
     difop_ports: [3200, 3201, 3202, 3203, 3204]
   pointcloud_encoding: "sensor_msgs/PointCloud2 x,y,z,intensity (float32, point_step=16), frame_id=world_rs"
 
-# LicTruck 源码与配置中未找到相机外参标定；如后续获得，按键名 camera0..3 填入 4x4 矩阵
+# 现有配置中未找到相机外参标定；如后续获得，按键名 camera0..3 填入 4x4 矩阵
 camera_extrinsics: {}
-extrinsics_notes: "lidar extrinsics from lidarObstacleDetect/lidar_detection_track.yaml; camera extrinsics not present in LicTruck configs; ConfigFile/yaml/perception.yaml cpc4 pitch=-2.932 (slightly differs from active lidarObstacleDetect -2.92)"
+extrinsics_notes: "lidar extrinsics from lidarObstacleDetect/lidar_detection_track.yaml; camera extrinsics not present in vehicle configs; ConfigFile/yaml/perception.yaml cpc4 pitch=-2.932 (slightly differs from active lidarObstacleDetect -2.92)"
 
-arm_kinematics:
-  fork_wheel_offset_mm: 0.0
-  clamp_base_mm: 0.0

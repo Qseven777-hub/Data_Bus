@@ -4,17 +4,15 @@ set -euo pipefail
 # ============================================================================
 # 域控 (Jetson / Ubuntu) 一键安装脚本：生成桌面单点应用 + CAN 免密拉起 + 可选开机自启
 # 用法:
-#   bash deploy/install_jetson.sh --profile clamp_newcar                  # 新车域控安装
-#   bash deploy/install_jetson.sh --profile clamp_oldcar                  # 旧车域控安装
-#   bash deploy/install_jetson.sh --profile clamp_newcar --enable-service # 同时开启开机后台自启
-#   bash deploy/install_jetson.sh --profile clamp_newcar --build-drivers  # 同时编译内置相机/雷达驱动
-#   bash deploy/install_jetson.sh --profile clamp_oldcar --enable-do0-1pps # 启用 DO0->SYNC_IN_A 1PPS 锁相服务
+#   bash deploy/install_jetson.sh --profile bus_orin                      # 公交车域控安装
+#   bash deploy/install_jetson.sh --profile bus_orin --enable-service     # 同时开启开机后台自启
+#   bash deploy/install_jetson.sh --profile bus_orin --build-drivers      # 同时编译内置激光雷达驱动
 # ============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-PROFILE="clamp_newcar"
+PROFILE="bus_orin"
 ENABLE_SERVICE=0
 BUILD_DRIVERS=0
 SETUP_SUDOERS=1
@@ -97,7 +95,7 @@ EOF
     rm -f "${TMP_SUDOERS}"
 fi
 
-echo "[5/6] 生成桌面单点应用图标【夹抱车数据采集】..."
+echo "[5/6] 生成桌面单点应用图标【公交车数据采集】..."
 RENDERED_DESKTOP="/tmp/agv-data-loop.desktop"
 sed "s|/opt/agv_data_loop|${PROJECT_DIR}|g" "${SCRIPT_DIR}/agv-data-loop.desktop" > "${RENDERED_DESKTOP}"
 
@@ -108,7 +106,7 @@ chmod +x "${APP_DIR}/agv-data-loop.desktop"
 
 for DESK in "${HOME}/Desktop" "${HOME}/桌面"; do
     if [ -d "${DESK}" ]; then
-        DESK_FILE="${DESK}/夹抱车数据采集.desktop"
+        DESK_FILE="${DESK}/公交车数据采集.desktop"
         cp -f "${RENDERED_DESKTOP}" "${DESK_FILE}"
         chmod +x "${DESK_FILE}"
         # 标记 Ubuntu GNOME 桌面图标为受信任，双击直接进入应用，不弹“未受信任启动器”拦截框
@@ -151,5 +149,5 @@ if [ "${ENABLE_DO0_1PPS}" -eq 1 ]; then
 fi
 
 echo "===================================================================="
-echo "  部署完成！采集师傅直接双击桌面【夹抱车数据采集】图标即可进入极简采集界面。"
+echo "  部署完成！采集师傅直接双击桌面【公交车数据采集】图标即可进入极简采集界面。"
 echo "===================================================================="

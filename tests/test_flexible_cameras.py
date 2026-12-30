@@ -78,7 +78,7 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                     "last_error": "",
                 }
 
-        active = {"left_cam": _FakeV4l2("/dev/video1", True)}
+        active = {"camera1": _FakeV4l2("/dev/video1", True)}
         probed_paths: list[str] = []
 
         def _fake_probe_one(path: str, dev_name: str, std_thresh: float = 1.5) -> dict:
@@ -105,19 +105,19 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                 active_collectors=active,  # type: ignore[arg-type]
             )
 
-        # /dev/video1 must NOT be probed via cv2 because left_cam already holds it
+        # /dev/video1 must NOT be probed via cv2 because camera1 already holds it
         self.assertEqual(sorted(probed_paths), ["/dev/video0", "/dev/video2"])
         by_path = {d["path"]: d for d in res}
         self.assertTrue(by_path["/dev/video1"]["has_signal"])
-        self.assertEqual(by_path["/dev/video1"]["in_use_by"], "left_cam")
+        self.assertEqual(by_path["/dev/video1"]["in_use_by"], "camera1")
         self.assertFalse(by_path["/dev/video0"]["has_signal"])
         self.assertFalse(by_path["/dev/video2"]["has_signal"])
 
     def test_hot_swap_cameras_persistence_master_fallback_and_conflict(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            rt_path = tmp_path / "runtime_clamp_flipcar.json"
-            cfg = load_config("clamp_flipcar", runtime_settings_path=str(rt_path), apply_runtime_overrides=False)
+            rt_path = tmp_path / "runtime_bus_orin.json"
+            cfg = load_config("bus_orin", runtime_settings_path=str(rt_path), apply_runtime_overrides=False)
             cfg.simulation_mode = False
             cfg.auto_bringup_sensors = False
             cfg.can_chassis.enabled = False
@@ -144,8 +144,8 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                 # 1. GET /api/cameras/config returns all 3 cameras
                 code, cur = _http_json(f"{base}/api/cameras/config")
                 self.assertEqual(code, 200)
-                self.assertEqual([c["name"] for c in cur["cameras"]], ["front_cam", "left_cam", "right_cam"])
-                self.assertEqual(cur["master_sensor"], "front_cam")
+                self.assertEqual([c["name"] for c in cur["cameras"]], ["camera0", "camera1", "camera2", "camera3"])
+                self.assertEqual(cur["master_sensor"], "camera0")
 
                 # 2. Reject duplicate V4L2 device binding with HTTP 400
                 code_dup, err_dup = _http_json(
@@ -153,41 +153,42 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                     "POST",
                     {
                         "cameras": [
-                            {"name": "front_cam", "enabled": True, "source": "v4l2", "device": "/dev/video1"},
-                            {"name": "left_cam", "enabled": True, "source": "v4l2", "device": "/dev/video1"},
+                            {"name": "camera0", "enabled": True, "source": "v4l2", "device": "/dev/video1"},
+                            {"name": "camera1", "enabled": True, "source": "v4l2", "device": "/dev/video1"},
                         ]
                     },
                 )
                 self.assertEqual(code_dup, 400)
                 self.assertFalse(err_dup["ok"])
 
-                # 3. Disable front_cam and right_cam, keep only left_cam (mock_black) -> master_sensor falls back to left_cam
+                # 3. Disable camera0 and camera2, keep only camera1 (mock_black) -> master_sensor falls back to camera1
                 code, upd = _http_json(
                     f"{base}/api/cameras/config",
                     "POST",
                     {
                         "cameras": [
-                            {"name": "front_cam", "enabled": False},
-                            {"name": "left_cam", "enabled": True, "source": "mock_black"},
-                            {"name": "right_cam", "enabled": False},
+                            {"name": "camera0", "enabled": False},
+                            {"name": "camera1", "enabled": True, "source": "mock_black"},
+                            {"name": "camera2", "enabled": False},
+                            {"name": "camera3", "enabled": False},
                         ]
                     },
                 )
                 self.assertEqual(code, 200, msg=str(upd))
                 self.assertTrue(upd["ok"])
-                self.assertEqual(upd["master_sensor"], "left_cam")
-                self.assertEqual([c.name for c in engine.cfg.enabled_cameras()], ["left_cam"])
-                self.assertIn("left_cam", engine.camera_buffers)
-                self.assertNotIn("front_cam", engine.camera_buffers)
-                self.assertNotIn("right_cam", engine.camera_buffers)
+                self.assertEqual(upd["master_sensor"], "camera1")
+                self.assertEqual([c.name for c in engine.cfg.enabled_cameras()], ["camera1"])
+                self.assertIn("camera1", engine.camera_buffers)
+                self.assertNotIn("camera0", engine.camera_buffers)
+                self.assertNotIn("camera2", engine.camera_buffers)
 
-                # Verify persistence to runtime_clamp_flipcar.json
+                # Verify persistence to runtime_bus_orin.json
                 self.assertTrue(rt_path.is_file())
                 reloaded = load_config(
-                    "clamp_flipcar", runtime_settings_path=str(rt_path), apply_runtime_overrides=True
+                    "bus_orin", runtime_settings_path=str(rt_path), apply_runtime_overrides=True
                 )
-                self.assertEqual([c.name for c in reloaded.enabled_cameras()], ["left_cam"])
-                self.assertEqual(reloaded.effective_master_sensor(), "left_cam")
+                self.assertEqual([c.name for c in reloaded.enabled_cameras()], ["camera1"])
+                self.assertEqual(reloaded.effective_master_sensor(), "camera1")
 
                 # 4. Record a 1-camera episode and verify camera edits return 409 CONFLICT while recording
                 code, st_rec = _http_json(f"{base}/api/record/start", "POST", {"tags": "单目测试"})
@@ -197,7 +198,7 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                 code_409, res_409 = _http_json(
                     f"{base}/api/cameras/config",
                     "POST",
-                    {"cameras": [{"name": "front_cam", "enabled": True, "source": "mock_black"}]},
+                    {"cameras": [{"name": "camera0", "enabled": True, "source": "mock_black"}]},
                 )
                 self.assertEqual(code_409, 409)
                 self.assertTrue(res_409["recording"])
@@ -216,10 +217,10 @@ class TestFlexibleCameraManagement(unittest.TestCase):
 
                 ep_dir = Path(ep["local_dir"])
                 meta = json.loads((ep_dir / "metadata.json").read_text(encoding="utf-8"))
-                self.assertEqual(meta["enabled_cameras"], ["left_cam"])
-                self.assertTrue((ep_dir / "videos" / "left_cam.mp4").is_file())
-                self.assertFalse((ep_dir / "videos" / "front_cam.mp4").exists())
-                self.assertFalse((ep_dir / "videos" / "right_cam.mp4").exists())
+                self.assertEqual(meta["enabled_cameras"], ["camera1"])
+                self.assertTrue((ep_dir / "videos" / "camera1.mp4").is_file())
+                self.assertFalse((ep_dir / "videos" / "camera0.mp4").exists())
+                self.assertFalse((ep_dir / "videos" / "camera2.mp4").exists())
                 val = validate_episode(ep_dir)
                 self.assertTrue(val.valid, msg=str(val.errors))
 
@@ -227,7 +228,7 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                 code, all_off = _http_json(
                     f"{base}/api/cameras/config",
                     "POST",
-                    {"cameras": [{"name": "left_cam", "enabled": False}]},
+                    {"cameras": [{"name": "camera1", "enabled": False}]},
                 )
                 self.assertEqual(code, 200)
                 self.assertEqual(all_off["master_sensor"], "")
@@ -236,10 +237,11 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                 self.assertTrue(groups["cameras"]["ready"])
                 self.assertIn("停用", groups["cameras"]["detail"])
 
-                # 6. Probe with mocked V4L2 response (/dev/video1 live -> front_cam, others solid green) & auto_apply
+                # 6. Probe with mocked V4L2 response (/dev/video1 live -> camera0, others solid green) & auto_apply
                 fake_scan = [
-                    {"path": "/dev/video0", "name": "mv-max9296", "opened": True, "has_signal": False, "res": "1920x1080", "reason": "纯绿无信号帧(未接相机)"},
-                    {"path": "/dev/video1", "name": "mv-max9296", "opened": True, "has_signal": True, "res": "1920x1080", "reason": "正常实拍画面"},
+                    {"path": "/dev/video0", "name": "mv-max9296", "opened": True, "has_signal": True, "res": "1920x1080", "reason": "正常实拍画面"},
+                    {"path": "/dev/video1", "name": "mv-max9296", "opened": True, "has_signal": False, "res": "1920x1080", "reason": "纯绿无信号帧(未接相机)"},
+                    {"path": "/dev/video2", "name": "mv-max9296", "opened": True, "has_signal": False, "res": "1920x1080", "reason": "纯绿无信号帧(未接相机)"},
                     {"path": "/dev/video3", "name": "mv-max9296", "opened": True, "has_signal": False, "res": "1920x1080", "reason": "纯绿无信号帧(未接相机)"},
                 ]
                 with mock.patch.object(engine, "_scan_v4l2_devices", return_value=fake_scan), mock.patch(
@@ -255,14 +257,15 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                 self.assertTrue(pr["applied"])
                 self.assertEqual(pr["live_v4l2_count"], 1)
                 by_cam = {c["name"]: c for c in pr["cameras"]}
-                self.assertEqual(by_cam["front_cam"]["source"], "v4l2")
-                self.assertEqual(by_cam["front_cam"]["device"], "/dev/video1")
-                self.assertTrue(by_cam["front_cam"]["enabled"])
-                self.assertEqual(by_cam["left_cam"]["source"], "mock_black")
-                self.assertEqual(by_cam["right_cam"]["source"], "mock_black")
-                self.assertEqual(pr["master_sensor"], "front_cam")
+                self.assertEqual(by_cam["camera0"]["source"], "v4l2")
+                self.assertEqual(by_cam["camera0"]["device"], "/dev/video0")
+                self.assertTrue(by_cam["camera0"]["enabled"])
+                self.assertEqual(by_cam["camera1"]["source"], "mock_black")
+                self.assertEqual(by_cam["camera2"]["source"], "mock_black")
+                self.assertEqual(by_cam["camera3"]["source"], "mock_black")
+                self.assertEqual(pr["master_sensor"], "camera0")
 
-                # Re-probe with fallback_mode="disabled" -> only front_cam stays enabled
+                # Re-probe with fallback_mode="disabled" -> only camera0 stays enabled
                 with mock.patch.object(engine, "_scan_v4l2_devices", return_value=fake_scan), mock.patch(
                     "agv_data_loop.collectors.v4l2_camera.V4l2CameraCollector.start"
                 ):
@@ -273,14 +276,17 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                     )
                 self.assertEqual(code, 200)
                 by_cam2 = {c["name"]: c for c in pr2["cameras"]}
-                self.assertTrue(by_cam2["front_cam"]["enabled"])
-                self.assertFalse(by_cam2["left_cam"]["enabled"])
-                self.assertFalse(by_cam2["right_cam"]["enabled"])
+                self.assertTrue(by_cam2["camera0"]["enabled"])
+                self.assertFalse(by_cam2["camera1"]["enabled"])
+                self.assertFalse(by_cam2["camera2"]["enabled"])
+                self.assertFalse(by_cam2["camera3"]["enabled"])
 
-                # Also verify real non-front V4L2 camera becomes master_sensor even when front_cam is mock_black
+                # Also verify real non-front V4L2 camera becomes master_sensor even when camera0 is mock_black
                 fake_scan_left = [
-                    {"path": "/dev/video0", "name": "mv-max9296", "opened": True, "has_signal": True, "res": "1920x1080", "reason": "正常实拍画面"},
-                    {"path": "/dev/video1", "name": "mv-max9296", "opened": True, "has_signal": False, "res": "1920x1080", "reason": "纯绿无信号帧(未接相机)"},
+                    {"path": "/dev/video0", "name": "mv-max9296", "opened": True, "has_signal": False, "res": "1920x1080", "reason": "纯绿无信号帧(未接相机)"},
+                    {"path": "/dev/video1", "name": "mv-max9296", "opened": True, "has_signal": True, "res": "1920x1080", "reason": "正常实拍画面"},
+                    {"path": "/dev/video2", "name": "mv-max9296", "opened": True, "has_signal": False, "res": "1920x1080", "reason": "纯绿无信号帧(未接相机)"},
+                    {"path": "/dev/video3", "name": "mv-max9296", "opened": True, "has_signal": False, "res": "1920x1080", "reason": "纯绿无信号帧(未接相机)"},
                 ]
                 with mock.patch.object(engine, "_scan_v4l2_devices", return_value=fake_scan_left), mock.patch(
                     "agv_data_loop.collectors.v4l2_camera.V4l2CameraCollector.start"
@@ -291,7 +297,7 @@ class TestFlexibleCameraManagement(unittest.TestCase):
                         {"auto_apply": True, "fallback_mode": "mock_black"},
                     )
                 self.assertEqual(code, 200)
-                self.assertEqual(pr3["master_sensor"], "left_cam")
+                self.assertEqual(pr3["master_sensor"], "camera1")
             finally:
                 api_srv.shutdown()
                 api_srv.server_close()

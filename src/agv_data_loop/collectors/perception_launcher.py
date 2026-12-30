@@ -3,7 +3,7 @@
 Design guarantees:
 1. Never runs automatically at startup unless explicitly requested by user action / CLI flag.
 2. Prioritizes bundled standalone `driver_ws/install/setup.bash` inside this package, while falling
-   back to existing vehicle ROS2 workspaces (`Zcm_High_Lift_Agv`, `Cotton_Agv`, `ros2_ws`) or custom override.
+   back to existing vehicle ROS2 workspaces (`ros2_ws`) or custom override.
 3. Uses bundled `configs/dds/lidar_dds_config.xml` and auto-compiles `configs/dds/socket_hook.c` -> `.so`
    on Linux when needed, eliminating external `/home/nvidia` or `ConfigFile/` dependencies.
 4. Only launches drivers required by enabled `source: "ros2"` sensors (never steals `/dev/video*` from `v4l2`).
@@ -28,12 +28,7 @@ from typing import Any, Dict, IO, List, Optional, Sequence, Tuple, Union
 from ..config import AppConfig, find_project_root
 
 
-KNOWN_PERCEPTION_PKGS = (
-    "rslidar_sdk",
-    "livox_ros_driver2",
-    "lslidar_ch_driver",
-    "camera_dev",
-)
+KNOWN_PERCEPTION_PKGS = ("rslidar_sdk",)
 
 
 def discover_perception_workspaces(base_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
@@ -43,9 +38,8 @@ def discover_perception_workspaces(base_dir: Optional[Path] = None) -> List[Dict
         resolved_base = base_dir.resolve()
         # 1. Bundled standalone sensor driver workspace inside agv_data_loop
         candidates.append(resolved_base / "driver_ws")
-        # 2. Sibling vehicle workspaces next to agv_data_loop (e.g. /media/.../Zcm_Flip_Agv)
-        for sib in ("Zcm_Flip_Agv", "Zcm_High_Lift_Agv", "Cotton_Agv", "ros2_ws"):
-            candidates.append(resolved_base.parent / sib)
+        # 2. Sibling ROS2 workspace next to the project (optional)
+        candidates.append(resolved_base.parent / "ros2_ws")
         # 3. Legacy parent workspace fallback (e.g. <ws>/tools/agv_data_loop -> <ws>)
         candidates.append(resolved_base.parent.parent)
 
@@ -58,9 +52,6 @@ def discover_perception_workspaces(base_dir: Optional[Path] = None) -> List[Dict
             continue
         for preferred in (
             "agv_data_loop/driver_ws",
-            "Zcm_Flip_Agv",
-            "Zcm_High_Lift_Agv",
-            "Cotton_Agv",
             "ros2_ws",
         ):
             try:
@@ -196,55 +187,6 @@ def _find_dds_asset(ws: Path, filename: str, base_dir: Optional[Path] = None) ->
     return None
 
 
-def _select_camera_launch_cmd(
-    cfg: AppConfig, install_dir: Path, base_dir: Optional[Path] = None
-) -> str:
-    """Build `camera_dev` launch command, ensuring 10Hz 3-cam YAML for both oldcar and newcar."""
-    base_cmd = "ros2 launch camera_dev camera_node.launch.py"
-    uses_oldcar_topics = cfg.profile_name == "clamp_oldcar" or any(
-        c.source == "ros2" and c.topic.startswith(("/front_camera/", "/left_camera/", "/right_camera/"))
-        for c in cfg.enabled_cameras()
-    )
-    if uses_oldcar_topics:
-        candidates = [
-            install_dir
-            / "camera_dev"
-            / "share"
-            / "camera_dev"
-            / "config"
-            / "camera_dev_params_oldcar_3cam.yaml"
-        ]
-        if base_dir is not None:
-            candidates.append(
-                base_dir.resolve()
-                / "driver_ws"
-                / "src"
-                / "camera_dev"
-                / "config"
-                / "camera_dev_params_oldcar_3cam.yaml"
-            )
-        for cand in candidates:
-            if cand.is_file():
-                return f"{base_cmd} config_file:='{cand}'"
-        return base_cmd
-
-    # When launching camera_dev from an external vehicle workspace (e.g. Zcm_High_Lift_Agv where
-    # camera_dev_params_3cam.yaml is 5Hz), override with our bundled 10Hz config if present.
-    is_bundled_ws = install_dir.resolve().parent.name == "driver_ws"
-    if not is_bundled_ws and base_dir is not None:
-        bundled_newcar_cfg = (
-            base_dir.resolve()
-            / "driver_ws"
-            / "src"
-            / "camera_dev"
-            / "config"
-            / "camera_dev_params_3cam.yaml"
-        )
-        if bundled_newcar_cfg.is_file():
-            return f"{base_cmd} config_file:='{bundled_newcar_cfg}'"
-    return base_cmd
-
-
 def _tail_file(path: Path, max_lines: int = 8) -> str:
     if not path.exists():
         return ""
@@ -364,44 +306,18 @@ class PerceptionLauncher:
                     "ok": True,
                     "started": [],
                     "skipped": [],
-                    "message": "当前处于【仅采 VLA】模式且未启用 ROS2 相机，无需启动 ROS2 感知节点。",
+                    "message": "当前处于【仅采 VLA】模式且未启用 ROS2 感知，无需启动 ROS2 驱动。",
                 }
             return {
                 "ok": False,
-                "message": "当前配置中没有启用 source: 'ros2' 的相机或雷达，无需启动 ROS2 感知节点。",
+                "message": "当前配置中没有启用 source: 'ros2' 的雷达（或 ROS2 相机），无需启动 ROS2 感知节点。",
             }
 
         install_dir = ws / "install"
         plan: List[Tuple[str, Union[str, Sequence[str]], str]] = []
 
-        if need_ros_lidar:
-            if (install_dir / "rslidar_sdk").is_dir():
-                plan.append(("rslidar_sdk", "rslidar_sdk_node", "ros2 launch rslidar_sdk start.py"))
-            elif (install_dir / "lslidar_ch_driver").is_dir():
-                plan.append(
-                    (
-                        "lslidar_ch_driver",
-                        "lslidar_ch_driver",
-                        "ros2 launch lslidar_ch_driver lslidar_ch_launch.py",
-                    )
-                )
-            if (install_dir / "livox_ros_driver2").is_dir():
-                plan.append(
-                    (
-                        "livox_ros_driver2",
-                        "livox_ros_driver2_node",
-                        "ros2 launch livox_ros_driver2 two_mid_launch.py",
-                    )
-                )
-
-        if need_ros_cam and (install_dir / "camera_dev").is_dir():
-            plan.append(
-                (
-                    "camera_dev",
-                    ("camera_dev_node", "camera_node"),
-                    _select_camera_launch_cmd(self.cfg, install_dir, base_dir=self.base_dir),
-                )
-            )
+        if need_ros_lidar and (install_dir / "rslidar_sdk").is_dir():
+            plan.append(("rslidar_sdk", "rslidar_sdk_node", "ros2 launch rslidar_sdk start.py"))
 
         if not plan:
             return {

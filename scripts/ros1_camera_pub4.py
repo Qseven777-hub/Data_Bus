@@ -1,30 +1,36 @@
 #!/usr/bin/env python3
-"""ROS1 multi-camera V4L2 publisher for LicTruck (4x ar0233yuv, /dev/video0..3).
-Publishes the same topic names and calibration as LicTruck camera_dev_params_*.yaml.
+"""ROS1 multi-camera V4L2 publisher for the bus (4x ar0233yuv, /dev/video0..3).
+
+Publishes /camera0~3/color/image_raw and /cameraN/color/camera_info with the
+intrinsics stored in configs/calibration/bus_orin_calibration.yaml.
 """
 import os, threading, time
+from pathlib import Path
 import cv2, yaml, rospy
 from sensor_msgs.msg import Image, CameraInfo
 
-CFG_DIR = "/home/nvidia/work/LicTruck/src/camera_dev/config"
+ROOT = Path(__file__).resolve().parent.parent
+CALIB_PATH = os.environ.get(
+    "BUS_CALIBRATION_PATH",
+    str(ROOT / "configs" / "calibration" / "bus_orin_calibration.yaml"),
+)
 CAMERAS = list(range(4))
 FPS = 10.0
 
 def load_params(i):
-    p = os.path.join(CFG_DIR, f"camera_dev_params_{i}.yaml")
-    with open(p, "r", encoding="utf-8") as f:
-        d = yaml.safe_load(f)
-    cp = d.get("camera_params", {})
-    di = d.get("device_info", {})
+    with open(CALIB_PATH, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    cam = (data.get("camera_intrinsics") or {}).get(f"camera{i}", {})
+    dist = list(cam.get("dist_coeffs") or [0.0, 0.0, 0.0, 0.0, 0.0])
+    dist = (dist + [0.0, 0.0, 0.0, 0.0, 0.0])[:5]
     return {
-        "fx": float(cp["fx"]), "fy": float(cp["fy"]),
-        "cx": float(cp["cx"]), "cy": float(cp["cy"]),
-        "k1": float(cp.get("ra_distortion1", 0.0)),
-        "k2": float(cp.get("ra_distortion2", 0.0)),
-        "p1": float(cp.get("tan_distortion1", 0.0)),
-        "p2": float(cp.get("tan_distortion2", 0.0)),
-        "width": int(di.get("image_width", 1920)),
-        "height": int(di.get("image_height", 1080)),
+        "fx": float(cam.get("fx", 0.0)),
+        "fy": float(cam.get("fy", 0.0)),
+        "cx": float(cam.get("cx", 0.0)),
+        "cy": float(cam.get("cy", 0.0)),
+        "width": int(cam.get("width", 1920)),
+        "height": int(cam.get("height", 1080)),
+        "dist": [float(x) for x in dist],
     }
 
 def worker(i):
@@ -64,7 +70,7 @@ def worker(i):
         ci.header = img.header
         ci.width, ci.height = w, h
         ci.distortion_model = "plumb_bob"
-        ci.D = [prm["k1"], prm["k2"], prm["p1"], prm["p2"], 0.0]
+        ci.D = prm["dist"]
         ci.K = [prm["fx"], 0.0, prm["cx"], 0.0, prm["fy"], prm["cy"], 0.0, 0.0, 1.0]
         ci.R = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
         ci.P = [prm["fx"], 0.0, prm["cx"], 0.0, 0.0, prm["fy"], prm["cy"], 0.0, 0.0, 0.0, 1.0, 0.0]
@@ -78,7 +84,7 @@ def worker(i):
     cap.release()
 
 if __name__ == "__main__":
-    rospy.init_node("lictruck_camera_pub4", anonymous=False)
+    rospy.init_node("bus_camera_pub4", anonymous=False)
     threads = [threading.Thread(target=worker, args=(i,), daemon=True) for i in CAMERAS]
     for t in threads:
         t.start()

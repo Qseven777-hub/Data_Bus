@@ -63,8 +63,6 @@ class DataLoopEngine:
 
         if cfg.can_chassis.enabled:
             self.buffers["chassis"] = SensorRingBuffer("chassis", "can_chassis", maxlen=600)
-            self.buffers["arm"] = SensorRingBuffer("arm", "can_arm", maxlen=600)
-            self.buffers["action_cmd"] = SensorRingBuffer("action_cmd", "can_action_cmd", maxlen=600)
 
         if cfg.can_ins.enabled:
             self.buffers["imu"] = SensorRingBuffer("imu", "can_imu", maxlen=600)
@@ -107,9 +105,7 @@ class DataLoopEngine:
             self.chassis_collector = ChassisCanCollector(
                 cfg.can_chassis,
                 self.buffers["chassis"],
-                self.buffers["arm"],
                 enable_socket=use_hw_sockets,
-                action_cmd_buffer=self.buffers.get("action_cmd"),
             )
             if use_hw_sockets:
                 self.chassis_collector.set_recording_active(False)
@@ -249,22 +245,6 @@ class DataLoopEngine:
                 allow_hold=True,
                 interp_spec=DEFAULT_STATE_INTERP_SPECS["chassis"] if use_interp else None,
             )
-            self.aligner.register_sensor(
-                "arm",
-                self.buffers["arm"],
-                self.cfg.can_chassis.tolerance_ms,
-                allow_hold=True,
-                interp_spec=DEFAULT_STATE_INTERP_SPECS["arm"] if use_interp else None,
-            )
-        if "action_cmd" in self.buffers:
-            self.aligner.register_sensor(
-                "action_cmd",
-                self.buffers["action_cmd"],
-                self.cfg.can_chassis.tolerance_ms,
-                allow_hold=True,
-                max_hold_s=0.35,
-                interp_spec=DEFAULT_STATE_INTERP_SPECS["action_cmd"] if use_interp else None,
-            )
         if "imu" in self.buffers:
             self.aligner.register_sensor(
                 "imu",
@@ -386,7 +366,7 @@ class DataLoopEngine:
     def _state_buffers_map(self) -> Dict[str, SensorRingBuffer]:
         return {
             name: self.buffers[name]
-            for name in ("chassis", "arm", "action_cmd", "imu", "rtk", "localization")
+            for name in ("chassis", "imu", "rtk", "localization")
             if name in self.buffers
         }
 
@@ -646,7 +626,7 @@ class DataLoopEngine:
         interp_names = (
             [
                 n
-                for n in ("chassis", "arm", "action_cmd", "imu", "rtk", "localization")
+                for n in ("chassis", "imu", "rtk", "localization")
                 if n in self.buffers
             ]
             if (self.cfg.alignment.interpolate_states and not self.cfg.simulation_mode)
@@ -845,7 +825,7 @@ class DataLoopEngine:
         if norm == "vla_only":
             self.cfg.alignment.record_mode = "vla_only"
             self.cfg.alignment.lidar_dtype = "float16"
-            msg = "已开启【仅采 VLA】模式：仅录相机与底盘/夹臂/惯导 CAN，跳过激光雷达点云（体积与负载大幅降低）。"
+            msg = "已开启【仅采 VLA】模式：仅录相机与底盘/惯导 CAN，跳过激光雷达点云（体积与负载大幅降低）。"
         elif norm == "mapping":
             self.cfg.alignment.record_mode = "full"
             self.cfg.alignment.lidar_dtype = "float32"
@@ -1597,15 +1577,11 @@ class DataLoopEngine:
         groups: List[Dict[str, Any]] = []
 
         if self.cfg.can_chassis.enabled:
-            # 矿卡 (lictruck) 没有夹抱门架/属具总线，只要求底盘反馈在线
-            needs_arm = str(self.cfg.can_chassis.protocol).lower() != "lictruck"
-            c_ok = bool(by_name.get("chassis", {}).get("online")) and (
-                (not needs_arm) or bool(by_name.get("arm", {}).get("online"))
-            )
+            c_ok = bool(by_name.get("chassis", {}).get("online"))
             groups.append(
                 {
                     "key": "chassis",
-                    "label": "底盘与夹臂" if needs_arm else "底盘(线控)",
+                    "label": "底盘(线控)",
                     "ready": c_ok,
                     "detail": "正常" if c_ok else "未连上",
                 }
@@ -1751,13 +1727,6 @@ class DataLoopEngine:
                         sh["online"] = True
                         sh["standby"] = True
                         sh["summary"] = {"mode": "节能待命", "topic": topic_map[sname]}
-        chassis_online = any(s["name"] == "chassis" and s["online"] for s in sensors_health)
-        for sh in sensors_health:
-            if sh["name"] == "action_cmd" and not sh["online"] and chassis_online:
-                sh["online"] = True
-                sh["standby"] = True
-                sh["summary"] = {"mode": "纯手动/待命", "wire_enable": 0}
-
         diagnostics = self._build_diagnostics(sensors_health)
         readiness = self._build_readiness_summary(sensors_health)
 

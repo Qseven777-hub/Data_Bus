@@ -20,14 +20,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from agv_data_loop.app.cli import main as cli_main
 from agv_data_loop.app.server import AgvLoopHttpServer
 from agv_data_loop.catalog.sqlite_store import SQLiteEpisodeStore
-from agv_data_loop.collectors.can_chassis import ChassisCanCollector, encode_jiabao_frames
+from agv_data_loop.collectors.can_chassis import ChassisCanCollector, encode_bus_feedback_frames
 from agv_data_loop.collectors.can_ins_rtk import InsRtkCanCollector, encode_huace_frames
 from agv_data_loop.collectors.can_manager import required_can_channels
 from agv_data_loop.collectors.can_utils import DbcRuleSet, build_can_raw_filters
 from agv_data_loop.collectors.perception_launcher import (
     PerceptionLauncher,
     _find_dds_asset,
-    _select_camera_launch_cmd,
     discover_perception_workspaces,
 )
 from agv_data_loop.collectors.ros2_std_bridge import Ros2StdBridgeCollector, _header_stamp_or_now
@@ -120,7 +119,7 @@ class TestAuditRegressions(unittest.TestCase):
 
         imu_buf = SensorRingBuffer("imu", "can_imu")
         rtk_buf = SensorRingBuffer("rtk", "can_rtk")
-        col = InsRtkCanCollector(CanInsConfig(), imu_buf, rtk_buf, enable_socket=False)
+        col = InsRtkCanCollector(CanInsConfig(protocol="huace_ins"), imu_buf, rtk_buf, enable_socket=False)
         for cid, payload in encode_huace_frames(pitch_deg=3.5, roll_deg=-1.8, heading_deg=120.0):
             col.process_can_frame(cid, payload, now)
 
@@ -162,11 +161,11 @@ class TestAuditRegressions(unittest.TestCase):
 
     def test_path_traversal_vehicle_id_sanitization_and_corrupt_mp4_safety(self) -> None:
         """Regressions #2b, #4b, #12: Sanitize vehicle_id, block traversal IDs, handle truncated moov."""
-        cfg = AppConfig(vehicle_id="clamp_car_01")
+        cfg = AppConfig(vehicle_id="bus_test_01")
         with self.assertRaises(ValueError):
             apply_user_settings(cfg, {"vehicle_id": "../../evil/car"}, persist=False)
         # In-memory vehicle_id remains uncorrupted when validation rejects input
-        self.assertEqual(cfg.vehicle_id, "clamp_car_01")
+        self.assertEqual(cfg.vehicle_id, "bus_test_01")
 
         with tempfile.TemporaryDirectory() as tmp:
             bad_mp4 = Path(tmp) / "trunc.mp4"
@@ -197,7 +196,7 @@ class TestAuditRegressions(unittest.TestCase):
     def test_cli_dedup_guard_and_readonly_diagnostics(self) -> None:
         """Duplicate CLI launch on active port exits 0 cleanly; offline ROS2/indoor RTK emit clear hints."""
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = AppConfig(vehicle_id="clamp_car_01", simulation_mode=False)
+            cfg = AppConfig(vehicle_id="bus_test_01", simulation_mode=False)
             cfg.storage.root_dir = str(Path(tmp) / "store")
             cfg.can_chassis.enabled = False
             cfg.can_ins.enabled = True
@@ -224,9 +223,8 @@ class TestAuditRegressions(unittest.TestCase):
     def test_perception_workspace_discovery_and_web_api(self) -> None:
         """Auto-discovers workspaces with install/setup.bash + driver packages and exposes Web API."""
         with tempfile.TemporaryDirectory() as tmp:
-            fake_ws = Path(tmp) / "Cotton_Agv"
+            fake_ws = Path(tmp) / "bus_ws"
             (fake_ws / "install" / "rslidar_sdk").mkdir(parents=True)
-            (fake_ws / "install" / "livox_ros_driver2").mkdir(parents=True)
             (fake_ws / "install" / "setup.bash").write_text("# mock setup\n", encoding="utf-8")
 
             fake_tool_dir = fake_ws / "tools" / "agv_data_loop"
@@ -236,9 +234,9 @@ class TestAuditRegressions(unittest.TestCase):
             matching = [w for w in found if Path(w["path"]).resolve() == fake_ws.resolve()]
             self.assertEqual(len(matching), 1)
             self.assertIn("rslidar_sdk", matching[0]["packages"])
-            self.assertIn("livox_ros_driver2", matching[0]["packages"])
+            self.assertEqual(set(matching[0]["packages"]), {"rslidar_sdk"})
 
-            cfg = AppConfig(vehicle_id="clamp_car_01", simulation_mode=True)
+            cfg = AppConfig(vehicle_id="bus_test_01", simulation_mode=True)
             cfg.storage.root_dir = str(Path(tmp) / "store")
             eng = DataLoopEngine(cfg, base_dir=fake_tool_dir)
             srv = AgvLoopHttpServer(("127.0.0.1", 0), eng)
@@ -278,7 +276,7 @@ class TestAuditRegressions(unittest.TestCase):
             tool_dir = ws / "tools" / "agv_data_loop"
             tool_dir.mkdir(parents=True)
 
-            cfg = AppConfig(vehicle_id="clamp_car_old_01", simulation_mode=True)
+            cfg = AppConfig(vehicle_id="bus_test_02", simulation_mode=True)
             cfg.perception_workspace_dir = "../.."
             launcher = PerceptionLauncher(cfg, tool_dir)
 
@@ -338,7 +336,7 @@ class TestAuditRegressions(unittest.TestCase):
                 );
                 """
             )
-            ep_id = "clamp_old_test_001"
+            ep_id = "bus_test_001"
             ep_dir = tmp_path / "episodes" / ep_id
             ep_dir.mkdir(parents=True)
             meta_file = ep_dir / "metadata.json"
@@ -364,7 +362,7 @@ class TestAuditRegressions(unittest.TestCase):
                 INSERT INTO episodes (
                     episode_id, vehicle_id, profile_name, start_time, end_time, duration_s,
                     num_frames, rate_hz, local_dir, e_stop_count, valid_status, upload_status, created_at, updated_at
-                ) VALUES (?, 'clamp_agv_old_01', 'clamp_oldcar', 100.0, 102.0, 2.0, 10, 5.0, ?, 1, 'VALID', 'PENDING', 100.0, 100.0)
+                ) VALUES (?, 'bus_old_01', 'bus_orin', 100.0, 102.0, 2.0, 10, 5.0, ?, 1, 'VALID', 'PENDING', 100.0, 100.0)
                 """,
                 (ep_id, str(ep_dir)),
             )
@@ -380,7 +378,7 @@ class TestAuditRegressions(unittest.TestCase):
             stale_tar = cache_dir / f"{ep_id}.tar"
             stale_tar.write_bytes(b"stale-tar")
 
-            cfg = AppConfig(vehicle_id="clamp_agv_old_01", simulation_mode=True)
+            cfg = AppConfig(vehicle_id="bus_old_01", simulation_mode=True)
             cfg.storage.root_dir = str(tmp_path)
             eng = DataLoopEngine(cfg, base_dir=tmp_path)
             srv = AgvLoopHttpServer(("127.0.0.1", 0), eng)
@@ -392,7 +390,7 @@ class TestAuditRegressions(unittest.TestCase):
                     f"{base}/api/episodes/{ep_id}/labels",
                     data=json.dumps(
                         {
-                            "tags": ["棉包取放", "窄道测试", "棉包取放"],
+                            "tags": ["站点停靠", "园区道路", "站点停靠"],
                             "operator_note": "驻车测试误报清理",
                             "clear_e_stop": True,
                         }
@@ -404,14 +402,14 @@ class TestAuditRegressions(unittest.TestCase):
                     res = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(res["ok"])
                 updated = res["episode"]
-                self.assertEqual(updated["tags"], ["棉包取放", "窄道测试"])
+                self.assertEqual(updated["tags"], ["站点停靠", "园区道路"])
                 self.assertEqual(updated["operator_note"], "驻车测试误报清理")
                 self.assertEqual(updated["e_stop_count"], 0)
                 self.assertEqual(updated["events"], [])
                 self.assertFalse(stale_tar.exists())
 
                 disk_meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                self.assertEqual(disk_meta["tags"], ["棉包取放", "窄道测试"])
+                self.assertEqual(disk_meta["tags"], ["站点停靠", "园区道路"])
                 self.assertEqual(disk_meta["operator_note"], "驻车测试误报清理")
                 self.assertEqual(disk_meta["context"]["e_stop_count"], 0)
                 self.assertEqual(disk_meta["context"]["events"], [])
@@ -444,7 +442,7 @@ class TestAuditRegressions(unittest.TestCase):
             )
             t0 = time.monotonic()
             with self.assertRaises((urllib.error.URLError, OSError, RuntimeError)):
-                driver.upload_episode("probe_ep", probe_ep, vehicle_id="clamp_car_01")
+                driver.upload_episode("probe_ep", probe_ep, vehicle_id="bus_test_01")
             elapsed = time.monotonic() - t0
             self.assertLess(elapsed, 4.0, f"Unreachable probe stalled for {elapsed:.2f}s")
 
@@ -490,7 +488,7 @@ class TestAuditRegressions(unittest.TestCase):
             (ep_dir / "metadata.json").write_text(f'{{"episode_id": "{ep_id}"}}', encoding="utf-8")
             (ep_dir / "payload.bin").write_bytes(b"Z" * 131072)
 
-            cfg = AppConfig(vehicle_id="clamp_car_01", simulation_mode=False)
+            cfg = AppConfig(vehicle_id="bus_test_01", simulation_mode=False)
             cfg.can_chassis.enabled = False
             cfg.can_ins.enabled = False
             cfg.cameras = []
@@ -504,7 +502,7 @@ class TestAuditRegressions(unittest.TestCase):
             eng.store.register_episode(
                 {
                     "episode_id": ep_id,
-                    "vehicle_id": "clamp_car_01",
+                    "vehicle_id": "bus_test_01",
                     "profile_name": "unit_test",
                     "start_time": time.time(),
                     "end_time": time.time() + 1.0,
@@ -570,42 +568,33 @@ class TestAuditRegressions(unittest.TestCase):
 
     def test_low_overhead_can_filters_idle_throttle_and_on_demand_ros2(self) -> None:
         """Performance fixes: kernel CAN filters, idle CAN throttling, on-demand ROS2, and preview.jpg."""
-        # 1. CAN kernel filter generation + idle throttling vs full-rate recording
+        # 1. CAN kernel filter generation + idle throttling vs full-rate recording (bus feedback IDs)
         c_buf = SensorRingBuffer("chassis", "can_chassis", maxlen=200)
-        a_buf = SensorRingBuffer("arm", "can_arm", maxlen=200)
-        chassis_col = ChassisCanCollector(CanChassisConfig(protocol="jiabao_new"), c_buf, a_buf, enable_socket=False)
-        self.assertEqual(
-            chassis_col.expected_can_ids(),
-            [0x201, 0x202, 0x203, 0x204, 0x215, 0x210, 0x220, 0x230, 0x240],
-        )
-        filt = build_can_raw_filters(chassis_col.expected_can_ids())
-        self.assertEqual(len(filt), 9 * 8)
+        chassis_col = ChassisCanCollector(CanChassisConfig(protocol="bus"), c_buf, enable_socket=False)
+        ids = chassis_col.expected_can_ids()
+        self.assertEqual(len(ids), 2)
+        self.assertTrue(all(i & 0x80000000 for i in ids))
+        filt = build_can_raw_filters(ids)
+        self.assertEqual(len(filt), 2 * 8)
 
-        chassis_col_old = ChassisCanCollector(
-            CanChassisConfig(protocol="jiabao_old"), c_buf, a_buf, enable_socket=False
-        )
-        self.assertEqual(
-            chassis_col_old.expected_can_ids(),
-            [0x201, 0x202, 0x203, 0x204, 0x206, 0x209, 0x210, 0x220, 0x221],
-        )
-
-        frames = encode_jiabao_frames(protocol="jiabao_new")
+        frames = encode_bus_feedback_frames(steering_deg=5.0, speed_mps=1.0, gear_raw=1)
         chassis_col.set_recording_active(False)
         t0 = 1000.0
         for i in range(20):
-            # 100Hz chassis frames -> idle mode throttles pushes to <= 10Hz
-            chassis_col.process_can_frame(0x201, frames[0][1], t0 + i * 0.01)
+            # 100Hz bus frames -> idle mode throttles pushes to <= 10Hz
+            chassis_col.process_can_frame(frames[0][0], frames[0][1], t0 + i * 0.01)
         idle_count = c_buf.latest_seq()
         self.assertLessEqual(idle_count, 3)
+        self.assertGreaterEqual(idle_count, 1)
 
         chassis_col.set_recording_active(True)
         for i in range(10):
-            chassis_col.process_can_frame(0x201, frames[0][1], t0 + 1.0 + i * 0.01)
+            chassis_col.process_can_frame(frames[0][0], frames[0][1], t0 + 1.0 + i * 0.01)
         self.assertEqual(c_buf.latest_seq() - idle_count, 10)
 
         # 2. On-demand ROS2 subscription state machine (zero heavy topics when idle)
         cams = [CameraSpec(name="front_cam", source="ros2"), CameraSpec(name="left_cam", source="ros2")]
-        lids = [LidarSpec(name="main_lidar", source="ros2")]
+        lids = [LidarSpec(name="middle_lidar", source="ros2")]
         cam_bufs = {c.name: SensorRingBuffer(c.name, "camera", maxlen=12) for c in cams}
         lid_bufs = {l.name: SensorRingBuffer(l.name, "lidar", maxlen=12) for l in lids}
         bridge = Ros2StdBridgeCollector("rmw_cyclonedds_cpp", cams, lids, cam_bufs, lid_bufs, on_demand=True)
@@ -622,7 +611,7 @@ class TestAuditRegressions(unittest.TestCase):
         bridge.set_recording_active(True, wait_sync_s=0.0)
         want_cams, want_lids = bridge.desired_active_sensors()
         self.assertEqual(want_cams, {"front_cam", "left_cam"})
-        self.assertEqual(want_lids, {"main_lidar"})
+        self.assertEqual(want_lids, {"middle_lidar"})
 
         bridge.set_recording_active(False, wait_sync_s=0.0)
         want_cams, want_lids = bridge.desired_active_sensors(now_mono=time.monotonic() + 10.0)
@@ -631,7 +620,7 @@ class TestAuditRegressions(unittest.TestCase):
 
         # 3. Preview JPEG endpoint returns valid JPEG or PNG bytes
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = AppConfig(vehicle_id="clamp_car_01", simulation_mode=False)
+            cfg = AppConfig(vehicle_id="bus_test_01", simulation_mode=False)
             cfg.can_chassis.enabled = False
             cfg.can_ins.enabled = False
             cfg.cameras = [CameraSpec(name="front_cam", source="ros2", width=64, height=48)]
@@ -658,23 +647,18 @@ class TestAuditRegressions(unittest.TestCase):
         """Standalone package keeps storage in-tree, resolves bundled DBC/DDS/driver_ws, and exposes CAN APIs."""
         proj_root = find_project_root().resolve()
 
-        # 1. Both vehicle profiles keep storage_root inside standalone directory & enable auto_bringup_sensors
-        cfg_new = load_config("clamp_newcar", apply_runtime_overrides=False)
-        cfg_old = load_config("clamp_oldcar", apply_runtime_overrides=False)
-        self.assertEqual(cfg_new.storage.resolved_root(proj_root), (proj_root / "data_store").resolve())
-        self.assertEqual(cfg_old.storage.resolved_root(proj_root), (proj_root / "data_store").resolve())
-        self.assertTrue(cfg_new.auto_bringup_sensors)
-        self.assertTrue(cfg_old.auto_bringup_sensors)
+        # 1. Bus profile enables auto_bringup_sensors and uses NVMe storage on the vehicle
+        cfg_bus = load_config("bus_orin", apply_runtime_overrides=False)
+        self.assertEqual(cfg_bus.profile_name, "bus_orin")
+        self.assertTrue(cfg_bus.auto_bringup_sensors)
+        self.assertEqual(cfg_bus.can_chassis.protocol, "bus")
+        self.assertEqual(cfg_bus.can_ins.protocol, "huace_ins_le")
+        self.assertEqual(str(cfg_bus.storage.resolved_root(proj_root)), "/home/nvidia/work/agv_data_store")
 
-        # 2. Required CAN channels & bitrates match NewCar vs OldCar hardware specs
-        new_cans = required_can_channels(cfg_new)
-        old_cans = required_can_channels(cfg_old)
+        # 2. Required CAN channels & bitrates match the bus hardware (can0 INS 500k, can1 chassis 250k)
+        bus_cans = required_can_channels(cfg_bus)
         self.assertEqual(
-            [(c["channel"], c["bitrate"]) for c in new_cans],
-            [("can1", 500000), ("can2", 250000)],
-        )
-        self.assertEqual(
-            [(c["channel"], c["bitrate"]) for c in old_cans],
+            sorted((c["channel"], c["bitrate"]) for c in bus_cans),
             [("can0", 500000), ("can1", 250000)],
         )
 
@@ -683,16 +667,17 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertTrue(dbc_file.is_file())
         rules = DbcRuleSet.from_file(dbc_file)
         self.assertGreater(len(rules.messages), 0)
+        self.assertTrue((proj_root / "configs" / "dbc" / "NewZt_zhd_1005.dbc").is_file())
 
         dds_xml = _find_dds_asset(proj_root / "driver_ws", "lidar_dds_config.xml", base_dir=proj_root)
         self.assertIsNotNone(dds_xml)
         self.assertEqual(dds_xml.resolve(), (proj_root / "configs" / "dds" / "lidar_dds_config.xml").resolve())
         self.assertTrue((proj_root / "configs" / "dds" / "socket_hook.c").is_file())
         self.assertTrue((proj_root / "driver_ws" / "src" / "rslidar_sdk" / "package.xml").is_file())
-        self.assertTrue((proj_root / "driver_ws" / "src" / "livox_ros_driver2" / "launch" / "two_mid_launch.py").is_file())
-        self.assertTrue((proj_root / "driver_ws" / "src" / "camera_dev" / "config" / "camera_dev_params_oldcar_3cam.yaml").is_file())
+        self.assertTrue((proj_root / "driver_ws" / "src" / "rslidar_sdk" / "config" / "config_bus_orin.yaml").is_file())
+        self.assertTrue((proj_root / "configs" / "calibration" / "bus_orin_calibration.yaml").is_file())
 
-        # 4. Bundled driver_ws takes priority over parent fallback, and oldcar camera config auto-selects
+        # 4. Bundled driver_ws takes priority over parent fallback
         with tempfile.TemporaryDirectory() as tmp:
             parent_ws = Path(tmp) / "ParentRepo"
             (parent_ws / "install" / "rslidar_sdk").mkdir(parents=True)
@@ -700,17 +685,6 @@ class TestAuditRegressions(unittest.TestCase):
 
             standalone_dir = parent_ws / "tools" / "agv_data_loop"
             bundled_ws = standalone_dir / "driver_ws"
-            oldcar_cam_cfg = (
-                bundled_ws
-                / "install"
-                / "camera_dev"
-                / "share"
-                / "camera_dev"
-                / "config"
-                / "camera_dev_params_oldcar_3cam.yaml"
-            )
-            oldcar_cam_cfg.parent.mkdir(parents=True)
-            oldcar_cam_cfg.write_text("algorothm_hz: 10\n", encoding="utf-8")
             (bundled_ws / "install" / "rslidar_sdk").mkdir(parents=True)
             (bundled_ws / "install" / "setup.bash").write_text("# bundled\n", encoding="utf-8")
 
@@ -719,13 +693,8 @@ class TestAuditRegressions(unittest.TestCase):
             self.assertEqual(Path(discovered[0]["path"]).resolve(), bundled_ws.resolve())
             self.assertTrue(discovered[0]["bundled"])
 
-            cmd_new = _select_camera_launch_cmd(cfg_new, bundled_ws / "install")
-            cmd_old = _select_camera_launch_cmd(cfg_old, bundled_ws / "install")
-            self.assertEqual(cmd_new, "ros2 launch camera_dev camera_node.launch.py")
-            self.assertIn("camera_dev_params_oldcar_3cam.yaml", cmd_old)
-
             # 5. Verify /api/can/status and /api/can/up endpoints
-            cfg_sim = AppConfig(vehicle_id="clamp_car_01", simulation_mode=True)
+            cfg_sim = AppConfig(vehicle_id="bus_test_01", simulation_mode=True)
             cfg_sim.storage.root_dir = str(Path(tmp) / "store")
             eng = DataLoopEngine(cfg_sim, base_dir=standalone_dir)
             srv = AgvLoopHttpServer(("127.0.0.1", 0), eng)
@@ -781,7 +750,7 @@ class TestAuditRegressions(unittest.TestCase):
                 # Wait for sim lidar buffer
                 deadline = time.time() + 4.0
                 while time.time() < deadline:
-                    if eng_dt.lidar_buffers["main_lidar"].latest_sample() is not None:
+                    if eng_dt.lidar_buffers["middle_lidar"].latest_sample() is not None:
                         break
                     time.sleep(0.05)
 
@@ -802,7 +771,7 @@ class TestAuditRegressions(unittest.TestCase):
                 ep16 = eng_dt.stop_recording(wait=True)["episode"]
                 self.assertIsNotNone(ep16)
                 self.assertEqual(ep16["valid_status"], "VALID", msg=str(ep16["valid_errors"]))
-                z16 = Path(ep16["local_dir"]) / "data.zarr" / "lidars" / "main_lidar" / "lidar_data"
+                z16 = Path(ep16["local_dir"]) / "data.zarr" / "lidars" / "middle_lidar" / "lidar_data"
                 z16_meta = json.loads((z16 / ".zarray").read_text(encoding="utf-8"))
                 self.assertEqual(z16_meta["dtype"], "<f2")
 
@@ -824,7 +793,7 @@ class TestAuditRegressions(unittest.TestCase):
                 ep32 = eng_dt.stop_recording(wait=True)["episode"]
                 self.assertIsNotNone(ep32)
                 self.assertEqual(ep32["valid_status"], "VALID", msg=str(ep32["valid_errors"]))
-                z32 = Path(ep32["local_dir"]) / "data.zarr" / "lidars" / "main_lidar" / "lidar_data"
+                z32 = Path(ep32["local_dir"]) / "data.zarr" / "lidars" / "middle_lidar" / "lidar_data"
                 z32_meta = json.loads((z32 / ".zarray").read_text(encoding="utf-8"))
                 self.assertEqual(z32_meta["dtype"], "<f4")
                 self.assertIn("建图采集", ep32["tags"])
@@ -833,8 +802,8 @@ class TestAuditRegressions(unittest.TestCase):
                 srv_dt.server_close()
                 eng_dt.stop()
 
-            # 7. Verify indoor cotton warehouse readiness (imu+rtk online, localization offline -> ready!)
-            cfg_indoor = AppConfig(vehicle_id="clamp_car_indoor", simulation_mode=False)
+            # 7. Verify indoor readiness (chassis + imu + rtk online, localization offline -> ready!)
+            cfg_indoor = AppConfig(vehicle_id="bus_indoor_01", simulation_mode=False)
             cfg_indoor.can_chassis.enabled = True
             cfg_indoor.can_ins.enabled = True
             cfg_indoor.cameras = []
@@ -843,7 +812,6 @@ class TestAuditRegressions(unittest.TestCase):
             eng_in = DataLoopEngine(cfg_indoor, base_dir=standalone_dir)
             now_ts = time.time()
             eng_in.buffers["chassis"].push(now_ts, {"vector": np.zeros(5, dtype=np.float32), "context": {}})
-            eng_in.buffers["arm"].push(now_ts, np.zeros(6, dtype=np.float32))
             eng_in.buffers["imu"].push(now_ts, np.zeros(10, dtype=np.float32))
             eng_in.buffers["rtk"].push(now_ts, np.zeros(10, dtype=np.float32), summary={"lat": 0.0, "sats": 0})
             try:

@@ -15,7 +15,7 @@ PROFILE="${AGV_PROFILE:-}"
 if [ -z "${PROFILE}" ] && [ -f "${PROJECT_DIR}/configs/default_profile.txt" ]; then
     PROFILE="$(head -n1 "${PROJECT_DIR}/configs/default_profile.txt" | tr -d '[:space:]')"
 fi
-PROFILE="${PROFILE:-clamp_newcar}"
+PROFILE="${PROFILE:-bus_orin}"
 
 # 1. 检查本地后台服务是否已启动且配置/版本一致；未启动或配置变更则自动(重)拉起
 SERVER_STATE="$(python3 - "${PORT}" "${PROFILE}" <<'PY' 2>/dev/null || echo "down"

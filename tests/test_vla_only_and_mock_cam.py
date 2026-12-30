@@ -37,18 +37,24 @@ def _http_json(url: str, method: str = "GET", body: dict | None = None) -> tuple
 
 
 class TestMockBlackCameraAndVlaOnlyMode(unittest.TestCase):
-    def test_clamp_flipcar_profile_loads_cleanly(self) -> None:
-        cfg = load_config("clamp_flipcar", apply_runtime_overrides=False)
-        self.assertEqual(cfg.profile_name, "clamp_flipcar")
-        self.assertEqual(cfg.can_chassis.channel, "can0")
-        self.assertEqual(cfg.can_chassis.bitrate, 500000)
-        self.assertEqual(cfg.can_chassis.protocol, "jiabao_new")
-        self.assertEqual(cfg.can_ins.channel, "can1")
+    def test_bus_orin_profile_loads_cleanly(self) -> None:
+        cfg = load_config("bus_orin", apply_runtime_overrides=False)
+        self.assertEqual(cfg.profile_name, "bus_orin")
+        self.assertEqual(cfg.can_chassis.channel, "can1")
+        self.assertEqual(cfg.can_chassis.bitrate, 250000)
+        self.assertEqual(cfg.can_chassis.protocol, "bus")
+        self.assertEqual(cfg.can_ins.channel, "can0")
         self.assertEqual(cfg.can_ins.bitrate, 500000)
-        self.assertEqual(cfg.can_ins.protocol, "huace_ins")
-        self.assertEqual([c.name for c in cfg.enabled_cameras()], ["front_cam", "left_cam", "right_cam"])
-        self.assertTrue(all(c.source == "mock_black" for c in cfg.enabled_cameras()))
-        self.assertEqual([l.name for l in cfg.enabled_lidars()], ["front_lidar", "left_lidar", "right_lidar"])
+        self.assertEqual(cfg.can_ins.protocol, "huace_ins_le")
+        self.assertEqual(
+            [c.name for c in cfg.enabled_cameras()],
+            ["camera0", "camera1", "camera2", "camera3"],
+        )
+        self.assertTrue(all(c.source == "v4l2" for c in cfg.enabled_cameras()))
+        self.assertEqual(
+            [l.name for l in cfg.enabled_lidars()],
+            ["middle_lidar", "front_lidar", "back_lidar", "left_lidar", "right_lidar"],
+        )
         self.assertEqual(cfg.alignment.record_mode, "full")
 
         cfg.alignment.record_mode = "vla_only"
@@ -57,8 +63,8 @@ class TestMockBlackCameraAndVlaOnlyMode(unittest.TestCase):
 
     def test_mock_black_collector_produces_zero_rgb_frames(self) -> None:
         cams = [
-            CameraSpec(name="front_cam", source="mock_black", width=320, height=180, fps=10),
-            CameraSpec(name="right_cam", source="mock_black", width=320, height=180, fps=10),
+            CameraSpec(name="camera0", source="mock_black", width=320, height=180, fps=10),
+            CameraSpec(name="camera1", source="mock_black", width=320, height=180, fps=10),
         ]
         bufs = {c.name: SensorRingBuffer(c.name, "camera", maxlen=8) for c in cams}
         col = MockBlackCameraCollector(cams, bufs, record_hz=10.0, idle_hz=4.0)
@@ -81,26 +87,26 @@ class TestMockBlackCameraAndVlaOnlyMode(unittest.TestCase):
             col.stop()
 
     def test_ros2_bridge_skips_lidars_when_include_lidars_false(self) -> None:
-        cams = [CameraSpec(name="front_cam", source="ros2", topic="/cam/front", width=320, height=180)]
-        lids = [LidarSpec(name="front_lidar", source="ros2", topic="/front_points")]
-        cbufs = {"front_cam": SensorRingBuffer("front_cam", "camera", maxlen=4)}
-        lbufs = {"front_lidar": SensorRingBuffer("front_lidar", "lidar", maxlen=4)}
-        bridge = Ros2StdBridgeCollector("rmw_cyclonedds_cpp", cams, lids, cbufs, lbufs, on_demand=True)
+        cams = [CameraSpec(name="camera0", source="ros2", topic="/camera0/color/image_raw", width=320, height=180)]
+        lids = [LidarSpec(name="middle_lidar", source="ros2", topic="/rslidar/middle/rslidar_points")]
+        cbufs = {"camera0": SensorRingBuffer("camera0", "camera", maxlen=4)}
+        lbufs = {"middle_lidar": SensorRingBuffer("middle_lidar", "lidar", maxlen=4)}
+        bridge = Ros2StdBridgeCollector("rmw_fastrtps_cpp", cams, lids, cbufs, lbufs, on_demand=True)
 
         bridge.set_recording_active(True, wait_sync_s=0.0, wait_first_frame_s=0.0, include_lidars=False)
         want_cams, want_lids = bridge.desired_active_sensors()
-        self.assertEqual(want_cams, {"front_cam"})
+        self.assertEqual(want_cams, {"camera0"})
         self.assertEqual(want_lids, set())
 
         bridge.set_recording_active(True, wait_sync_s=0.0, wait_first_frame_s=0.0, include_lidars=True)
         want_cams, want_lids = bridge.desired_active_sensors()
-        self.assertEqual(want_cams, {"front_cam"})
-        self.assertEqual(want_lids, {"front_lidar"})
+        self.assertEqual(want_cams, {"camera0"})
+        self.assertEqual(want_lids, {"middle_lidar"})
 
     def test_vla_only_record_mode_e2e_api_and_mock_black_mp4(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            cfg = load_config("clamp_flipcar", apply_runtime_overrides=False)
+            cfg = load_config("bus_orin", apply_runtime_overrides=False)
             cfg.simulation_mode = False
             cfg.auto_bringup_sensors = False
             # Disable hardware SocketCAN sockets for portable CI/dev test while keeping mock_black cameras live
@@ -115,6 +121,7 @@ class TestMockBlackCameraAndVlaOnlyMode(unittest.TestCase):
             cfg.alignment.video_height = 90
             cfg.alignment.keyframe_interval_s = 0.5  # verify mock_black still skips black keyframes
             for cam in cfg.cameras:
+                cam.source = "mock_black"
                 cam.width = 160
                 cam.height = 90
 
@@ -151,7 +158,7 @@ class TestMockBlackCameraAndVlaOnlyMode(unittest.TestCase):
                 self.assertTrue(st["readiness"]["all_ready"])
 
                 # Preview endpoint serves valid PNG from mock_black camera
-                with urllib.request.urlopen(f"{base}/api/cameras/front_cam/preview.png", timeout=5.0) as r:
+                with urllib.request.urlopen(f"{base}/api/cameras/camera0/preview.png", timeout=5.0) as r:
                     self.assertTrue(r.read().startswith(b"\x89PNG"))
 
                 # 3. Record episode; switching record_mode during recording must return 409 CONFLICT
@@ -179,20 +186,20 @@ class TestMockBlackCameraAndVlaOnlyMode(unittest.TestCase):
                 self.assertEqual(meta["record_mode"], "vla_only")
                 self.assertTrue(meta["vla_only"])
                 self.assertEqual(meta["enabled_lidars"], [])
-                self.assertEqual(meta["enabled_cameras"], ["front_cam", "left_cam", "right_cam"])
-                self.assertEqual(meta["camera_sources"]["front_cam"], "mock_black")
+                self.assertEqual(meta["enabled_cameras"], ["camera0", "camera1", "camera2", "camera3"])
+                self.assertEqual(meta["camera_sources"]["camera0"], "mock_black")
                 self.assertFalse((ep_dir / "data.zarr" / "lidars").exists())
                 # Mock black cameras must not waste disk on 1080p black keyframes
                 self.assertEqual(meta["keyframes"]["images_written"], 0)
                 # Alignment stats should not carry skipped unrecorded lidar keys
-                self.assertNotIn("front_lidar", meta["alignment_stats"])
+                self.assertNotIn("middle_lidar", meta["alignment_stats"])
 
                 val = validate_episode(ep_dir)
                 self.assertTrue(val.valid, msg=str(val.errors))
                 summary = read_episode_summary(ep_dir)
                 self.assertTrue(summary["valid"])
                 self.assertEqual(summary["lidars"], {})
-                self.assertEqual(set(summary["videos"].keys()), {"front_cam", "left_cam", "right_cam"})
+                self.assertEqual(set(summary["videos"].keys()), {"camera0", "camera1", "camera2", "camera3"})
             finally:
                 api_srv.shutdown()
                 api_srv.server_close()

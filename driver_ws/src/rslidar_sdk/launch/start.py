@@ -7,7 +7,7 @@ def generate_launch_description():
 
     rviz_config=get_package_share_directory('rslidar_sdk')+'/rviz/rviz2.rviz'
 
-    # Optional profile-specific driver config, e.g. AGV_RSLIDAR_CONFIG=/.../config_lictruck_orin.yaml
+    # Optional profile-specific driver config, e.g. AGV_RSLIDAR_CONFIG=/.../config_bus_orin.yaml
     config_file = os.environ.get('AGV_RSLIDAR_CONFIG') or (get_package_share_directory('rslidar_sdk') + '/config/config.yaml')
     
     return LaunchDescription([

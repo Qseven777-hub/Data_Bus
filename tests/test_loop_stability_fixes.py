@@ -55,8 +55,8 @@ class _BlockingDriver(UploadDriver):
 
 
 class TestLoopStabilityFixes(unittest.TestCase):
-    def test_can_inspect_zero_fork_and_bitrate_cache(self) -> None:
-        """CAN status reads sysfs flags without forking when allow_subprocess=False or cached."""
+    def test_can_inspect_zero_subprocess_and_bitrate_cache(self) -> None:
+        """CAN status reads sysfs flags without spawning subprocesses when allow_subprocess=False or cached."""
         clear_can_status_cache()
         with mock.patch("agv_data_loop.collectors.can_manager.subprocess.check_output") as m_sub:
             m_sub.return_value = "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536\n    link/loopback bitrate 500000\n"
@@ -147,7 +147,7 @@ class TestLoopStabilityFixes(unittest.TestCase):
             ep_dir.mkdir(parents=True)
             (ep_dir / "metadata.json").write_text('{"episode_id": "ep_rec_pause"}', encoding="utf-8")
 
-            cfg = AppConfig(vehicle_id="clamp_car_01", simulation_mode=True)
+            cfg = AppConfig(vehicle_id="bus_test_01", simulation_mode=True)
             cfg.storage.root_dir = str(tmp_path)
             cfg.upload.auto_upload = True
             store = SQLiteEpisodeStore(tmp_path / "catalog.db")
@@ -223,11 +223,11 @@ class TestLoopStabilityFixes(unittest.TestCase):
             try:
                 for eid, edir in (("ep_lang_1", ep1), ("ep_lang_2", ep2)):
                     store.register_episode({"episode_id": eid, "local_dir": str(edir), "valid_status": "VALID", "upload_status": "PENDING"})
-                store.update_episode_labels("ep_lang_1", operator_note="夹取棉包并倒车下降")
+                store.update_episode_labels("ep_lang_1", operator_note="站点停靠并倒车入位")
                 store.update_episode_labels("ep_lang_2", operator_note="人工备注")
                 d1 = json.loads(m1.read_text(encoding="utf-8"))
                 d2 = json.loads(m2.read_text(encoding="utf-8"))
-                self.assertEqual(d1["language_instruction"], "夹取棉包并倒车下降")
+                self.assertEqual(d1["language_instruction"], "站点停靠并倒车入位")
                 self.assertEqual(d2["language_instruction"], "task_from_ros")
             finally:
                 store.close()
@@ -235,10 +235,10 @@ class TestLoopStabilityFixes(unittest.TestCase):
     def test_v4l2_preview_fast_path_skips_full_decode(self) -> None:
         """Preview thumbnail downscales raw V4L2 BGR directly without invoking full-res decoder."""
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = AppConfig(vehicle_id="clamp_car_01", simulation_mode=False)
+            cfg = AppConfig(vehicle_id="bus_test_01", simulation_mode=False)
             cfg.can_chassis.enabled = False
             cfg.can_ins.enabled = False
-            cfg.cameras = [CameraSpec(name="front_cam", source="v4l2", width=1920, height=1080)]
+            cfg.cameras = [CameraSpec(name="camera0", source="v4l2", width=1920, height=1080)]
             cfg.lidars = []
             cfg.storage.root_dir = str(Path(tmp) / "store")
 
@@ -253,13 +253,13 @@ class TestLoopStabilityFixes(unittest.TestCase):
 
                 bgr = np.zeros((1080, 1920, 3), dtype=np.uint8)
                 bgr[:, :, 0] = 255
-                eng.camera_buffers["front_cam"].push(
+                eng.camera_buffers["camera0"].push(
                     time.time(),
                     bgr,
                     decoder=_fail_if_called,
                     summary={"source": "v4l2"},
                 )
-                rgb = eng._extract_preview_rgb("front_cam", 320, 180)
+                rgb = eng._extract_preview_rgb("camera0", 320, 180)
                 self.assertIsNotNone(rgb)
                 self.assertEqual(rgb.shape, (180, 320, 3))
                 self.assertEqual(tuple(int(x) for x in rgb[0, 0]), (0, 0, 255))
@@ -270,16 +270,16 @@ class TestLoopStabilityFixes(unittest.TestCase):
     def test_wait_for_slot_siblings_eliminates_peer_camera_hold(self) -> None:
         """Micro-wait lets lagging sibling cameras finish the same trigger edge without hold."""
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = AppConfig(vehicle_id="clamp_car_01", simulation_mode=False)
+            cfg = AppConfig(vehicle_id="bus_test_01", simulation_mode=False)
             cfg.can_chassis.enabled = False
             cfg.can_ins.enabled = False
             cfg.lidars = []
             cfg.cameras = [
-                CameraSpec(name="front_cam", source="mock_black", width=32, height=24, tolerance_ms=45.0),
-                CameraSpec(name="left_cam", source="mock_black", width=32, height=24, tolerance_ms=45.0),
-                CameraSpec(name="right_cam", source="mock_black", width=32, height=24, tolerance_ms=45.0),
+                CameraSpec(name="camera0", source="mock_black", width=32, height=24, tolerance_ms=45.0),
+                CameraSpec(name="camera1", source="mock_black", width=32, height=24, tolerance_ms=45.0),
+                CameraSpec(name="camera2", source="mock_black", width=32, height=24, tolerance_ms=45.0),
             ]
-            cfg.alignment.master_sensor = "front_cam"
+            cfg.alignment.master_sensor = "camera0"
             cfg.alignment.rate_hz = 10.0
             cfg.storage.root_dir = str(Path(tmp) / "store")
 
@@ -290,30 +290,30 @@ class TestLoopStabilityFixes(unittest.TestCase):
                 t1 = t0 + 0.100  # age ~35ms -> wait budget ~32ms
 
                 # Slot 0: all 3 cameras aligned
-                for cname in ("front_cam", "left_cam", "right_cam"):
+                for cname in ("camera0", "camera1", "camera2"):
                     eng.camera_buffers[cname].push(t0, img)
                 f0 = eng.aligner.step(t0 + 0.04)
                 self.assertIsNotNone(f0)
 
-                # Slot 1: front_cam arrives first; left_cam arrives 8ms later; right_cam stays stale (>0.45s)
-                eng.camera_buffers["front_cam"].push(t1, img)
-                eng.camera_buffers["right_cam"].clear()
-                eng.camera_buffers["right_cam"].push(t0 - 1.0, img)
+                # Slot 1: camera0 arrives first; camera1 arrives 8ms later; camera2 stays stale (>0.45s)
+                eng.camera_buffers["camera0"].push(t1, img)
+                eng.camera_buffers["camera2"].clear()
+                eng.camera_buffers["camera2"].push(t0 - 1.0, img)
 
                 def _delayed_left() -> None:
                     time.sleep(0.008)
-                    eng.camera_buffers["left_cam"].push(t1, img)
+                    eng.camera_buffers["camera1"].push(t1, img)
 
                 th = threading.Thread(target=_delayed_left, daemon=True)
                 th.start()
-                eng._wait_for_slot_siblings(t1, "front_cam")
+                eng._wait_for_slot_siblings(t1, "camera0")
                 th.join(timeout=1.0)
 
                 f1 = eng.aligner.step(time.time())
                 self.assertIsNotNone(f1)
-                self.assertEqual(f1.sensors["front_cam"].status, "new")
-                self.assertEqual(f1.sensors["left_cam"].status, "new")
-                self.assertAlmostEqual(f1.sensors["left_cam"].offset_ms, 0.0, places=3)
+                self.assertEqual(f1.sensors["camera0"].status, "new")
+                self.assertEqual(f1.sensors["camera1"].status, "new")
+                self.assertAlmostEqual(f1.sensors["camera1"].offset_ms, 0.0, places=3)
             finally:
                 eng.stop()
 

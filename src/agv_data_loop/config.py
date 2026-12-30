@@ -19,20 +19,18 @@ VALID_CAMERA_SOURCES = ("ros2", "v4l2", "mock_black", "sim")
 class CanChassisConfig:
     enabled: bool = True
     channel: str = "can1"
-    bitrate: int = 500000
-    protocol: str = "jiabao_new"  # "jiabao_new" | "jiabao_old" | "dbc"
+    bitrate: int = 250000
+    protocol: str = "bus"  # "bus" | "dbc"
     dbc_path: str = ""
-    fork_wheel_offset_mm: float = 330.0
-    clamp_base_mm: float = 670.0
     tolerance_ms: float = 100.0
 
 
 @dataclass
 class CanInsConfig:
     enabled: bool = True
-    channel: str = "can2"
-    bitrate: int = 250000
-    protocol: str = "huace_ins"  # "huace_ins" | "huace_ins_le" | "dbc"
+    channel: str = "can0"
+    bitrate: int = 500000
+    protocol: str = "huace_ins_le"  # "huace_ins" | "huace_ins_le" | "dbc"
     dbc_path: str = ""
     leap_seconds: float = 18.0
     compute_localization: bool = True
@@ -80,7 +78,7 @@ class AlignmentConfig:
     video_width: int = 0            # 0 = use CameraSpec.width; >0 resizes MP4 output (e.g. 960)
     video_height: int = 0           # 0 = use CameraSpec.height; >0 resizes MP4 output (e.g. 540)
     keyframe_interval_s: float = 0.0  # >0 extracts native-resolution raw keyframes every N seconds into keyframes/
-    calibration_path: str = ""      # optional path to cotton.yaml / calibration file; auto-discovered if empty
+    calibration_path: str = ""      # optional path to vehicle calibration YAML; auto-discovered if empty
     record_mode: str = "full"       # "full" (all enabled sensors) | "vla_only" (cameras + CAN only, skip LiDARs)
     lidar_dtype: str = "float16"    # "float16" (default training) | "float32" (SLAM mapping)
     enable_raw_streams: bool = True
@@ -138,8 +136,8 @@ class WebConfig:
 
 @dataclass
 class AppConfig:
-    vehicle_id: str = "clamp_agv_01"
-    profile_name: str = "clamp_newcar"
+    vehicle_id: str = "bus_01"
+    profile_name: str = "bus_orin"
     ros2_rmw: str = "rmw_cyclonedds_cpp"
     ros2_domain_id: Optional[int] = None
     ros2_dds_uri: str = ""
@@ -351,8 +349,8 @@ def load_config(
         else None
     )
     cfg = AppConfig(
-        vehicle_id=str(raw.get("vehicle_id", "clamp_agv_01")),
-        profile_name=str(raw.get("profile_name", "clamp_newcar")),
+        vehicle_id=str(raw.get("vehicle_id", "bus_01")),
+        profile_name=str(raw.get("profile_name", "bus_orin")),
         ros2_rmw=str(raw.get("ros2_rmw", "rmw_cyclonedds_cpp")),
         ros2_domain_id=parsed_domain_id,
         ros2_dds_uri=str(raw.get("ros2_dds_uri", "") or "").strip(),

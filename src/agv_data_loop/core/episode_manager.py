@@ -34,9 +34,7 @@ from .zarr_writer import EpisodeZarrWriter
 
 SCHEMA_UNITS = {
     "timestamps": "unix_epoch_seconds (float64)",
-    "chassis": "[steering_deg, speed_mps(signed:R<0,D>=0), throttle_pct, brake_mpa, gear(0=P,1=R,2=N,3=D)]",
-    "arm": "[fork_height_m, pitch_raw, clamp_width_m, lateral_shift_m, left_travel_m, right_travel_m]",
-    "action_cmd": "[target_steering_deg, target_speed_mps(signed), target_brake_mpa, target_gear, fork_mode, target_fork_height_m, tilt_mode, target_tilt_raw, clamp_mode, target_clamp_width_m, lateral_mode, target_lateral_m, wire_enable]",
+    "chassis": "[steering_deg, speed_mps(signed:R<0,D>=0), throttle_pct, brake_mpa, gear(-1=R,0=N,1=D)]",
     "imu": "[wx_rad_s, wy_rad_s, wz_rad_s, ax_mps2, ay_mps2, az_mps2, roll_deg, pitch_deg, heading_deg, ins_status]",
     "rtk": "[lat_deg, lon_deg, alt_m, vel_e_mps, vel_n_mps, vel_u_mps, std_e_m, std_n_m, sats_used, gnss_status]",
     "localization": "[map_x_m, map_y_m, map_z_m, yaw_deg, speed_mps]",
@@ -96,7 +94,7 @@ class ActiveEpisodeRecorder:
 
         self.enabled_states: List[str] = []
         if cfg.can_chassis.enabled:
-            self.enabled_states.extend(["chassis", "arm", "action_cmd"])
+            self.enabled_states.append("chassis")
         if cfg.can_ins.enabled:
             self.enabled_states.extend(["imu", "rtk"])
             if cfg.can_ins.compute_localization:
@@ -268,20 +266,10 @@ class ActiveEpisodeRecorder:
             else:
                 state_vecs["chassis"] = None
 
-        for sname in ("arm", "imu", "rtk", "localization"):
+        for sname in ("imu", "rtk", "localization"):
             if sname in self.enabled_states:
                 s_item = frame.sensors.get(sname)
                 state_vecs[sname] = s_item.data if s_item is not None else None
-
-        if "action_cmd" in self.enabled_states:
-            cmd_item = frame.sensors.get("action_cmd")
-            if cmd_item is not None and cmd_item.data is not None:
-                state_vecs["action_cmd"] = cmd_item.data
-            else:
-                # Pure manual driving or idle controller -> finite zero vector with wire_enable=0.0
-                state_vecs["action_cmd"] = np.zeros(
-                    (EpisodeZarrWriter.STATE_DIMS["action_cmd"],), dtype=np.float32
-                )
 
         self.context_tracker.step(
             timestamp=frame.slot_time,

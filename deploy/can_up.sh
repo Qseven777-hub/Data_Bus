@@ -4,8 +4,8 @@ set -euo pipefail
 # ============================================================================
 # 独立 SocketCAN 网卡检查与拉起脚本
 # 用法:
-#   bash deploy/can_up.sh                           # 按默认 clamp_newcar 配置拉起所需 CAN
-#   bash deploy/can_up.sh --profile clamp_oldcar    # 按旧车配置拉起 (can0@500k, can1@250k)
+#   bash deploy/can_up.sh                           # 按默认 bus_orin 配置拉起所需 CAN
+#   bash deploy/can_up.sh --profile bus_orin        # 按公交车配置拉起 (can0@500k 惯导, can1@250k 线控)
 #   bash deploy/can_up.sh --all                     # 拉起全部常用通道 (can0/can1@500k, can2~can4@250k)
 #   bash deploy/can_up.sh --status                  # 仅查看当前 CAN 网卡状态（只读，无需 sudo）
 #   bash deploy/can_up.sh --force-reset             # 强制先 down 再按配置波特率重新 up
@@ -14,7 +14,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-PROFILE="${AGV_PROFILE:-clamp_newcar}"
+PROFILE="${AGV_PROFILE:-bus_orin}"
 MODE="profile"
 FORCE_RESET=0
 

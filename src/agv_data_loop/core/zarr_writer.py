@@ -229,12 +229,10 @@ def read_zarr_array(array_dir: Path) -> np.ndarray:
 
 
 class EpisodeZarrWriter:
-    """Micro-batched Zarr v2 writer for synchronized AGV multimodal telemetry & LiDAR point clouds."""
+    """Micro-batched Zarr v2 writer for synchronized vehicle multimodal telemetry & LiDAR point clouds."""
 
     STATE_DIMS = {
-        "chassis": 5,       # [steering_deg, speed_mps(signed), throttle_pct, brake_mpa, gear(0=P,1=R,2=N,3=D)]
-        "arm": 6,           # [height_m, pitch_raw, clamp_m, lateral_m, left_travel_m, right_travel_m]
-        "action_cmd": 13,   # [steer_deg, speed_mps(signed), brake_mpa, gear, fork_mode, height_m, tilt_mode, tilt_raw, clamp_mode, clamp_m, lat_mode, lat_m, wire_enable]
+        "chassis": 5,       # [steering_deg, speed_mps(signed), throttle_pct, brake_mpa, gear(-1=R,0=N,1=D)]
         "imu": 10,          # [wx, wy, wz (rad/s), ax, ay, az (m/s^2), roll, pitch, heading (deg), status]
         "rtk": 10,          # [lat, lon, alt, vel_e, vel_n, vel_u, std_e, std_n, sats, status]
         "localization": 5,  # [map_x, map_y, map_z (m), yaw_deg, speed_mps]

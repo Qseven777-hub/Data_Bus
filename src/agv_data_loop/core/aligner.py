@@ -24,14 +24,6 @@ class InterpolationSpec:
 DEFAULT_STATE_INTERP_SPECS: Dict[str, InterpolationSpec] = {
     # [steering_deg, speed_mps, throttle_pct, brake_mpa, gear(discrete)]
     "chassis": InterpolationSpec(linear_dims=(0, 1, 2, 3), max_gap_s=0.08),
-    # [fork_height_m, pitch_raw, clamp_width_m, lateral_shift_m, left_travel_m, right_travel_m]
-    "arm": InterpolationSpec(linear_dims=(0, 1, 2, 3, 4, 5), max_gap_s=0.08),
-    # [steer, speed, brake, gear, fork_mode, fork_h, tilt_mode, tilt_raw, clamp_mode, clamp_w, lat_mode, lat_m, wire_en]
-    "action_cmd": InterpolationSpec(
-        linear_dims=(0, 1, 2, 5, 7, 9, 11),
-        require_equal_dims=(3, 4, 6, 8, 10, 12),
-        max_gap_s=0.08,
-    ),
     # [wx, wy, wz, ax, ay, az, roll, pitch, heading(0..360), ins_status(discrete)]
     "imu": InterpolationSpec(
         linear_dims=(0, 1, 2, 3, 4, 5, 6, 7),
@@ -100,7 +92,7 @@ def interpolate_state_payload(
     b64 = b_arr.astype(np.float64, copy=False)
     dim = int(a64.shape[0])
 
-    # Avoid blending across discrete mode transitions (e.g. wire_enable or fork/clamp mode changes)
+    # Avoid blending across discrete mode transitions
     for d in spec.require_equal_dims:
         if 0 <= d < dim:
             if not (np.isfinite(a64[d]) and np.isfinite(b64[d])) or a64[d] != b64[d]:

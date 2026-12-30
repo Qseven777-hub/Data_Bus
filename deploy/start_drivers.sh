@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # ============================================================================
-# 独立相机与激光雷达 ROS2 驱动启停工具
+# 独立激光雷达 ROS2 驱动启停工具
 # 优先通过正在运行的 agv_data_loop 服务托管启停；若服务未运行则直接后台拉起并记录 PID。
 # 用法:
-#   bash deploy/start_drivers.sh start [--profile clamp_newcar] [--workspace ./driver_ws]
+#   bash deploy/start_drivers.sh start [--profile bus_orin] [--workspace ./driver_ws]
 #   bash deploy/start_drivers.sh stop
 #   bash deploy/start_drivers.sh status
 # ============================================================================
@@ -18,7 +18,7 @@ if [ $# -gt 0 ]; then
     shift
 fi
 
-PROFILE="${AGV_PROFILE:-clamp_newcar}"
+PROFILE="${AGV_PROFILE:-bus_orin}"
 WORKSPACE_OVERRIDE=""
 PORT="8088"
 
@@ -143,7 +143,6 @@ from agv_data_loop.collectors.perception_launcher import (
     PerceptionLauncher,
     _find_dds_asset,
     _is_external_process_running,
-    _select_camera_launch_cmd,
 )
 
 base_dir = Path(sys.argv[1]).resolve()
@@ -163,13 +162,9 @@ plan = []
 if any(l.source == "ros2" for l in cfg.active_lidars()):
     if (install_dir / "rslidar_sdk").is_dir():
         plan.append(("rslidar_sdk", "rslidar_sdk_node", "ros2 launch rslidar_sdk start.py"))
-    if (install_dir / "livox_ros_driver2").is_dir():
-        plan.append(("livox_ros_driver2", "livox_ros_driver2_node", "ros2 launch livox_ros_driver2 two_mid_launch.py"))
-if any(c.source == "ros2" for c in cfg.enabled_cameras()) and (install_dir / "camera_dev").is_dir():
-    plan.append(("camera_dev", ("camera_dev_node", "camera_node"), _select_camera_launch_cmd(cfg, install_dir)))
 
 if not plan:
-    print(f"错误: {ws} 下未找到所需相机/雷达驱动安装产物。", file=sys.stderr)
+    print(f"错误: {ws} 下未找到所需的 rslidar_sdk 驱动安装产物。", file=sys.stderr)
     raise SystemExit(1)
 
 rmw = cfg.ros2_rmw or "rmw_cyclonedds_cpp"
@@ -183,8 +178,18 @@ for name, pattern, cmd in plan:
     extra = f"export RMW_IMPLEMENTATION={rmw}; "
     if rmw == "rmw_cyclonedds_cpp" and dds_cfg is not None:
         extra += f"export CYCLONEDDS_URI='{dds_cfg}'; "
-    if name == "rslidar_sdk" and hook_so is not None:
-        extra += f"export LD_PRELOAD='{hook_so}'; "
+    if name == "rslidar_sdk":
+        if hook_so is not None:
+            extra += f"export LD_PRELOAD='{hook_so}'; "
+        profile_cfg_name = f"config_{cfg.profile_name}.yaml"
+        rs_cfg_candidates = [
+            install_dir / "rslidar_sdk" / "share" / "rslidar_sdk" / "config" / profile_cfg_name,
+            ws / "src" / "rslidar_sdk" / "config" / profile_cfg_name,
+        ]
+        for rs_cfg in rs_cfg_candidates:
+            if rs_cfg.is_file():
+                extra += f"export AGV_RSLIDAR_CONFIG='{rs_cfg}'; "
+                break
     ros_setup = "source /opt/ros/foxy/setup.bash >/dev/null 2>&1 || source /opt/ros/humble/setup.bash >/dev/null 2>&1 || true"
     full_cmd = f"cd '{ws}' && {ros_setup} && source '{ws}/install/setup.bash' && {extra}exec {cmd}"
     log_path = Path("/tmp") / f"agv_loop_perception_{name}.log"

@@ -58,13 +58,13 @@ class TestEndToEndClosedLoop(unittest.TestCase):
                 while time.time() < deadline:
                     st = _http_json(f"{api_base}/api/status")
                     sensors = {s["name"]: s for s in st["sensors"]}
-                    if sensors.get("front_cam", {}).get("online") and sensors.get("chassis", {}).get("online"):
+                    if sensors.get("camera0", {}).get("online") and sensors.get("chassis", {}).get("online"):
                         online = True
                         break
                     time.sleep(0.1)
                 self.assertTrue(online, "Simulated sensors failed to come online")
 
-                with urllib.request.urlopen(f"{api_base}/api/cameras/front_cam/preview.png", timeout=5.0) as r:
+                with urllib.request.urlopen(f"{api_base}/api/cameras/camera0/preview.png", timeout=5.0) as r:
                     png_data = r.read()
                     self.assertTrue(png_data.startswith(b"\x89PNG"))
 
@@ -80,7 +80,7 @@ class TestEndToEndClosedLoop(unittest.TestCase):
                 # Collect ~1.2s of 5Hz frames, inject takeover + manual bookmark in the middle
                 time.sleep(0.5)
                 _http_json(f"{api_base}/api/sim/takeover", "POST", {"duration_s": 0.6})
-                _http_json(f"{api_base}/api/record/mark", "POST", {"note": "pallet_clamp_check"})
+                _http_json(f"{api_base}/api/record/mark", "POST", {"note": "station_stop_check"})
                 time.sleep(1.0)
 
                 # 4. Stop recording -> synchronously writes Zarr + faststart MP4 + validates + registers SQLite
@@ -115,7 +115,7 @@ class TestEndToEndClosedLoop(unittest.TestCase):
                 # 6. Verify dashboard HTML serves cleanly
                 with urllib.request.urlopen(f"{api_base}/", timeout=5.0) as html_r:
                     html = html_r.read().decode("utf-8")
-                    self.assertIn("AGV 独立数据闭环工作台", html)
+                    self.assertIn("公交车数据采集", html)
             finally:
                 api_srv.shutdown()
                 api_srv.server_close()

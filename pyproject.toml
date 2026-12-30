@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agv-data-loop"
 version = "1.0.0"
-description = "Standalone zero-build-dependency data collection, synchronization, SQLite catalog, and closed-loop upload tool for Forklift AGVs"
+description = "Standalone zero-build-dependency data collection, synchronization, SQLite catalog, and closed-loop upload tool for buses"
 readme = "README.md"
 requires-python = ">=3.8"
 license = {text = "Proprietary"}

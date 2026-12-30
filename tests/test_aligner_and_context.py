@@ -197,12 +197,6 @@ class TestAlignerAndContext(unittest.TestCase):
         self.assertAlmostEqual(float(loc_mid[0]), 11.0, places=5)
         self.assertAlmostEqual(abs(float(loc_mid[3])), 180.0, places=4)
 
-        # 4. action_cmd mode transition (wire_enable 0 -> 1) refuses blending & uses nearest
-        cmd_l = np.array([0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
-        cmd_r = np.array([10.0, 2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
-        cmd_out, ok = interpolate_state_payload(cmd_l, cmd_r, 0.7, DEFAULT_STATE_INTERP_SPECS["action_cmd"])
-        self.assertFalse(ok)
-        np.testing.assert_allclose(cmd_out, cmd_r)
 
     def test_aligner_interpolates_state_and_falls_back_cleanly(self) -> None:
         cam_buf = SensorRingBuffer("front_cam", "camera", maxlen=10)

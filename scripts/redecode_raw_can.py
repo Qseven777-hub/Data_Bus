@@ -4,9 +4,8 @@ Reads unfiltered SocketCAN frames stored in `<episode>/data.zarr/raw_can/<channe
 and allows:
   1. `--inspect-only`: inspect channels, frame counts, Hz, and every captured CAN ID + sample hex.
   2. `--export-candump <out.log>`: export standard Linux `candump -l` ASCII log for `canplayer`/Wireshark.
-  3. Re-decoding CAN protocols (e.g., fixing `huace_ins` -> `huace_ins_le`, switching `jiabao_old` <->
-     `jiabao_new`, updating `fork_wheel_offset_mm`/`clamp_base_mm`/`world_origin_utm`, or using a custom
-     DBC) and rebuilding `data.zarr/{chassis,arm,action_cmd,imu,rtk,localization}`, `raw_streams/`,
+  3. Re-decoding CAN protocols (e.g., updating `world_origin_utm`, `lever_arm_offset_m`, switching to a
+     custom DBC) and rebuilding `data.zarr/{chassis,imu,rtk,localization}`, `raw_streams/`,
      and `context/` while preserving videos, LiDARs, keyframes, calibration, and lossless `raw_can/`.
 """
 
@@ -245,8 +244,6 @@ def redecode_episode(
     chassis_channel: Optional[str] = None,
     chassis_protocol: Optional[str] = None,
     chassis_dbc: str = "",
-    fork_wheel_offset_mm: Optional[float] = None,
-    clamp_base_mm: Optional[float] = None,
     ins_channel: Optional[str] = None,
     ins_protocol: Optional[str] = None,
     ins_dbc: str = "",
@@ -296,10 +293,6 @@ def redecode_episode(
         else base_chassis.bitrate,
         protocol=chassis_protocol or base_chassis.protocol,
         dbc_path=chassis_dbc or base_chassis.dbc_path,
-        fork_wheel_offset_mm=float(
-            fork_wheel_offset_mm if fork_wheel_offset_mm is not None else base_chassis.fork_wheel_offset_mm
-        ),
-        clamp_base_mm=float(clamp_base_mm if clamp_base_mm is not None else base_chassis.clamp_base_mm),
         tolerance_ms=base_chassis.tolerance_ms,
     )
     ins_cfg = CanInsConfig(
@@ -329,19 +322,14 @@ def redecode_episode(
         c_blk = channels[ch_chassis]
         n_c = max(64, len(c_blk["timestamps"]) + 16)
         buf_chassis = SensorRingBuffer("chassis", "can_chassis", maxlen=n_c)
-        buf_arm = SensorRingBuffer("arm", "can_arm", maxlen=n_c)
-        buf_cmd = SensorRingBuffer("action_cmd", "can_action_cmd", maxlen=n_c)
-        c_col = ChassisCanCollector(
-            chassis_cfg, buf_chassis, buf_arm, enable_socket=False, action_cmd_buffer=buf_cmd
-        )
+        c_col = ChassisCanCollector(chassis_cfg, buf_chassis, enable_socket=False)
         c_col.set_recording_active(True)
         cts, cids, cdlc, cdata = c_blk["timestamps"], c_blk["can_id"], c_blk["dlc"], c_blk["data"]
         for i in range(len(cts)):
             dlen = int(min(8, cdlc[i]))
             c_col.process_can_frame(int(cids[i]), bytes(cdata[i, :dlen].tolist()), float(cts[i]))
-        for sname, buf in (("chassis", buf_chassis), ("arm", buf_arm), ("action_cmd", buf_cmd)):
-            samps, _ = buf.drain_since(0)
-            decoded_series[sname] = ([s.timestamp for s in samps], [s.decode() for s in samps])
+        samps, _ = buf_chassis.drain_since(0)
+        decoded_series["chassis"] = ([s.timestamp for s in samps], [s.decode() for s in samps])
 
     if ins_cfg.enabled and ch_ins in channels:
         i_blk = channels[ch_ins]
@@ -373,10 +361,10 @@ def redecode_episode(
         s_ts, s_vals = decoded_series[sname]
         tol_s = (
             chassis_cfg.tolerance_ms * 0.001
-            if sname in ("chassis", "arm", "action_cmd")
+            if sname == "chassis"
             else ins_cfg.tolerance_ms * 0.001
         )
-        max_hold = 0.35 if sname == "action_cmd" else None
+        max_hold = None
         aligned_vals, st_counts = _align_series_to_slots(
             slot_ts,
             s_ts,
@@ -394,8 +382,6 @@ def redecode_episode(
         rows = np.full((t_len, dim), np.nan, dtype=np.float32)
         for t, val in enumerate(aligned_vals):
             if val is None:
-                if sname == "action_cmd":
-                    rows[t, :] = 0.0
                 continue
             if sname == "chassis" and isinstance(val, dict):
                 vec = val.get("vector")
@@ -470,8 +456,6 @@ def redecode_episode(
             "chassis": {
                 "channel": chassis_cfg.channel,
                 "protocol": chassis_cfg.protocol,
-                "fork_wheel_offset_mm": chassis_cfg.fork_wheel_offset_mm,
-                "clamp_base_mm": chassis_cfg.clamp_base_mm,
             },
             "ins": {
                 "channel": ins_cfg.channel,
@@ -505,7 +489,7 @@ def _parse_floats(spec: str, expected_len: int, name: str) -> Tuple[float, ...]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="检查、导出或离线重解 agv_data_loop Episode 中的无损原始 CAN 帧 (data.zarr/raw_can)"
+        description="检查、导出或离线重解 bus Episode 中的无损原始 CAN 帧 (data.zarr/raw_can)"
     )
     ap.add_argument("episode_dir", type=Path, help="Episode 目录路径 (包含 metadata.json 和 data.zarr)")
     ap.add_argument("--inspect-only", action="store_true", help="仅查看原始 CAN 通道与各 ID 帧率/样例字节")
@@ -514,11 +498,9 @@ def main() -> int:
     ap.add_argument("--in-place", action="store_true", help="直接原地覆盖重解结果 (慎用)")
     ap.add_argument("--profile", type=str, default=None, help="基线配置名 (默认沿用 metadata.json 的 profile_name)")
     ap.add_argument("--chassis-channel", type=str, default=None, help="覆盖底盘 CAN 通道 (如 can0/can1)")
-    ap.add_argument("--chassis-protocol", type=str, default=None, help="覆盖底盘协议 (jiabao_new|jiabao_old|dbc)")
+    ap.add_argument("--chassis-protocol", type=str, default=None, help="覆盖底盘协议 (bus|dbc)")
     ap.add_argument("--chassis-dbc", type=str, default="", help="自定义底盘 DBC 路径")
-    ap.add_argument("--fork-wheel-offset-mm", type=float, default=None, help="覆盖货叉轮轴高度偏置 (mm)")
-    ap.add_argument("--clamp-base-mm", type=float, default=None, help="覆盖夹臂基础开度 (mm)")
-    ap.add_argument("--ins-channel", type=str, default=None, help="覆盖惯导 CAN 通道 (如 can1/can2)")
+    ap.add_argument("--ins-channel", type=str, default=None, help="覆盖惯导 CAN 通道 (如 can0)")
     ap.add_argument("--ins-protocol", type=str, default=None, help="覆盖惯导协议 (huace_ins|huace_ins_le|dbc)")
     ap.add_argument("--ins-dbc", type=str, default="", help="自定义惯导 DBC 路径")
     ap.add_argument("--world-origin-utm", type=str, default="", help="覆盖 UTM 原点 (x,y,z)")
@@ -554,8 +536,6 @@ def main() -> int:
         chassis_channel=args.chassis_channel,
         chassis_protocol=args.chassis_protocol,
         chassis_dbc=args.chassis_dbc,
-        fork_wheel_offset_mm=args.fork_wheel_offset_mm,
-        clamp_base_mm=args.clamp_base_mm,
         ins_channel=args.ins_channel,
         ins_protocol=args.ins_protocol,
         ins_dbc=args.ins_dbc,

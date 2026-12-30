@@ -84,12 +84,12 @@ def _probe_existing_instance(port: int) -> Optional[dict]:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agv-data-loop",
-        description="AGV 独立数据闭环工具 (免主工程编译 | SocketCAN + ROS2/V4L2 + Zarr/MP4 + SQLite + 断点续传)",
+        description="公交车独立数据闭环工具 (免主工程编译 | SocketCAN + ROS2/V4L2 + Zarr/MP4 + SQLite + 断点续传)",
     )
     parser.add_argument(
         "--profile",
-        default="clamp_newcar",
-        help=f"车型配置名称或 YAML 路径 (可用: {', '.join(list_available_profiles()) or 'clamp_newcar'})",
+        default="bus_orin",
+        help=f"车型配置名称或 YAML 路径 (可用: {', '.join(list_available_profiles()) or 'bus_orin'})",
     )
     parser.add_argument("--sim", action="store_true", help="强制启用全链路仿真模式 (无硬件PC直接测试)")
     parser.add_argument("--host", default=None, help="Web 控制台监听地址 (默认读取 YAML)")

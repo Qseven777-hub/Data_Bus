@@ -4,10 +4,10 @@ set -euo pipefail
 # ============================================================================
 # AGV 独立数据闭环工作台启动脚本（完全自包含版）
 # 用法:
-#   bash start.sh                                       # 默认实车模式 (clamp_newcar)
-#   bash start.sh --profile clamp_oldcar                # 旧车实车模式
-#   bash start.sh --profile clamp_newcar --with-can     # 启动前按配置拉起 CAN 网卡
-#   bash start.sh --with-can --with-drivers             # 同时拉起 CAN 与相机/雷达驱动
+#   bash start.sh                                       # 默认实车模式 (bus_orin)
+#   bash start.sh --profile demo_sim --sim              # 离线仿真模式
+#   bash start.sh --profile bus_orin --with-can         # 启动前按配置拉起 CAN 网卡
+#   bash start.sh --with-can --with-drivers             # 同时拉起 CAN 与雷达驱动
 #   bash start.sh --sim                                 # 无硬件全链路仿真模式
 #   bash start.sh --background                          # 后台守护模式启动
 # ============================================================================
@@ -20,7 +20,7 @@ PROFILE="${AGV_PROFILE:-}"
 if [ -z "${PROFILE}" ] && [ -f "${PROJECT_DIR}/configs/default_profile.txt" ]; then
     PROFILE="$(head -n1 "${PROJECT_DIR}/configs/default_profile.txt" | tr -d '[:space:]')"
 fi
-PROFILE="${PROFILE:-clamp_newcar}"
+PROFILE="${PROFILE:-bus_orin}"
 IS_BACKGROUND=0
 IS_SIM=0
 WITH_CAN=0

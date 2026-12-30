@@ -60,7 +60,7 @@ def required_can_channels(cfg: AppConfig) -> List[Dict[str, Any]]:
 
 
 def _read_sysfs_iface_up(sysfs_dir: Path, operstate: str) -> Optional[bool]:
-    """Read Linux `IFF_UP` (bit 0) directly from `/sys/class/net/<iface>/flags` with zero fork()."""
+    """Read Linux `IFF_UP` (bit 0) directly from `/sys/class/net/<iface>/flags` without spawning a subprocess."""
     try:
         raw = (sysfs_dir / "flags").read_text(encoding="utf-8").strip()
         return bool(int(raw, 0) & 0x1)
@@ -78,7 +78,7 @@ def inspect_single_can_interface(
     """Inspect a single Linux SocketCAN network interface without elevated privileges.
 
     Reads `IFF_UP` directly from sysfs and caches `ip -details` bitrate queries so
-    1 Hz UI polling never forks a multi-GB Python/OpenCV/DDS process during capture.
+    1 Hz UI polling never spawns a subprocess for the multi-GB Python/OpenCV/DDS process during capture.
     """
     if not _SAFE_IFACE_RE.match(channel):
         return {"channel": channel, "exists": False, "up": False, "operstate": "invalid", "bitrate": None}

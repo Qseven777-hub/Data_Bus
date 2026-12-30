@@ -1,59 +1,57 @@
-# 离线全链路仿真模式配置 (在任意 PC / 无真车环境下可直接启动体验完整闭环)
-vehicle_id: "clamp_agv_sim_01"
+# 离线全链路仿真模式配置 (任意 PC / 无真车环境可直接启动体验完整闭环)
+vehicle_id: "bus_sim_01"
 profile_name: "demo_sim"
-ros2_rmw: "rmw_cyclonedds_cpp"
+ros2_rmw: "rmw_fastrtps_cpp"
 simulation_mode: true
 
 can_chassis:
   enabled: true
   channel: "vcan_chassis"
-  bitrate: 500000
-  protocol: "jiabao_new"
-  fork_wheel_offset_mm: 330.0
-  clamp_base_mm: 670.0
+  bitrate: 250000
+  protocol: "bus"
   tolerance_ms: 120.0
 
 can_ins:
   enabled: true
   channel: "vcan_ins"
-  bitrate: 250000
-  protocol: "huace_ins"
+  bitrate: 500000
+  protocol: "huace_ins_le"
   leap_seconds: 18.0
   compute_localization: true
-  world_origin_utm: [440340.0, 4152450.0, 0.0]
-  lever_arm_offset_m: [1.30, 0.60]
+  world_origin_utm: [526733.0, 4316017.0, 0.0]
+  lever_arm_offset_m: [0.0, 0.0]
   tolerance_ms: 120.0
 
 cameras:
-  - name: "front_cam"
+  - name: "camera0"
     enabled: true
     source: "sim"
-    topic: "/front_camera/color/image_raw"
+    topic: "/camera0/color/image_raw"
     width: 320
     height: 180
     fps: 30
     tolerance_ms: 150.0
 
-  - name: "left_cam"
+  - name: "camera1"
     enabled: true
     source: "sim"
-    topic: "/left_camera/color/image_raw"
+    topic: "/camera1/color/image_raw"
     width: 320
     height: 180
     fps: 30
     tolerance_ms: 150.0
 
 lidars:
-  - name: "main_lidar"
+  - name: "middle_lidar"
     enabled: true
     source: "sim"
-    topic: "/rslidar_points"
+    topic: "/rslidar/middle/rslidar_points"
     max_points: 0
     tolerance_ms: 150.0
 
 alignment:
   rate_hz: 10.0
-  master_sensor: "front_cam"
+  master_sensor: "camera0"
   fallback_to_clock: true
   takeover_window_seconds: 2.0
   max_episode_seconds: 120.0
@@ -78,8 +76,6 @@ upload:
   presets:
     - label: "本地导出目录 (file://./export_sim)"
       url: "file://./export_sim"
-    - label: "云服务器 HTTP 断点续传 (60.28.24.166)"
-      url: "http://60.28.24.166:9089"
 
 web:
   host: "127.0.0.1"

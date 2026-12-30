@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>夹抱车数据采集 · AGV 独立数据闭环工作台</title>
+  <title>公交车数据采集 · 独立数据闭环工作台</title>
   <style>
     :root {
       --bg: #0b111a;
@@ -527,14 +527,14 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span>夹抱车数据采集</span>
+      <span>公交车数据采集</span>
       <span id="simBadge" class="badge warn" style="display:none;">仿真测试模式</span>
       <span id="profileBadge" class="badge info" style="display:none;">--</span>
     </div>
     <div class="inline-flex">
       <span id="vehicleBadge" class="badge">车辆: --</span>
       <span id="diskBadge" class="badge">剩余空间: --</span>
-      <button id="btnVlaOnlyToggle" class="btn-sm" onclick="toggleVlaOnlyMode()" title="仅采相机与底盘/夹臂/惯导 CAN，跳过激光雷达点云（大幅节省空间）">仅采 VLA</button>
+      <button id="btnVlaOnlyToggle" class="btn-sm" onclick="toggleVlaOnlyMode()" title="仅采相机与底盘/惯导 CAN，跳过激光雷达点云（大幅节省空间）">仅采 VLA</button>
       <button id="btnMappingToggle" class="btn-sm" onclick="toggleMappingMode()" title="默认省空间16位；点击切换为高精度32位建图采集">建图采集</button>
       <button id="btnModeToggle" class="btn-sm" onclick="toggleViewMode()">工程师设置</button>
     </div>
@@ -569,7 +569,7 @@
       <!-- 采集中隐藏场景选择，空闲时一键点选（可不选） -->
       <div id="opSceneSelector" class="op-scene-row">
         <span style="font-size:14px;color:var(--muted);">作业类型（可不选）：</span>
-        <span class="op-scene-chip" data-tag="棉包取放" onclick="toggleOpScene(this)">棉包取放</span>
+        <span class="op-scene-chip" data-tag="站点停靠" onclick="toggleOpScene(this)">站点停靠</span>
         <span class="op-scene-chip" data-tag="堆垛对位" onclick="toggleOpScene(this)">堆垛对位</span>
         <span class="op-scene-chip" data-tag="窄道行驶" onclick="toggleOpScene(this)">窄道行驶</span>
         <span class="op-scene-chip" data-tag="异常场景" onclick="toggleOpScene(this)">异常场景</span>
@@ -664,12 +664,12 @@
         </div>
 
         <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:8px;">
-          <input id="recTagsInput" type="text" placeholder="可选标签 (逗号分隔，如 棉包取放, 窄道测试)" />
+          <input id="recTagsInput" type="text" placeholder="可选标签 (逗号分隔，如 站点停靠, 窄道测试)" />
           <input id="recNoteInput" type="text" placeholder="可选备注 (如 北库房3排)" />
         </div>
         <div class="inline-flex" style="gap:6px;">
           <span style="font-size:11px;color:var(--muted);">快捷标签:</span>
-          <span class="tag-chip" onclick="appendTagInput('recTagsInput', '棉包取放')">+ 棉包取放</span>
+          <span class="tag-chip" onclick="appendTagInput('recTagsInput', '站点停靠')">+ 站点停靠</span>
           <span class="tag-chip" onclick="appendTagInput('recTagsInput', '堆垛对位')">+ 堆垛对位</span>
           <span class="tag-chip" onclick="appendTagInput('recTagsInput', '窄道测试')">+ 窄道测试</span>
           <span class="tag-chip" onclick="appendTagInput('recTagsInput', '人工演示')">+ 人工演示</span>
@@ -806,9 +806,9 @@
       <div id="labelModalEpId" class="mono" style="color:var(--muted);"></div>
       <div class="form-row">
         <label>自定义标签 (逗号分隔，最多 12 个)</label>
-        <input id="modalTagsInput" type="text" placeholder="如：棉包取放, 窄道测试" />
+        <input id="modalTagsInput" type="text" placeholder="如：站点停靠, 窄道测试" />
         <div class="inline-flex" style="gap:6px;margin-top:4px;">
-          <span class="tag-chip" onclick="appendTagInput('modalTagsInput', '棉包取放')">+ 棉包取放</span>
+          <span class="tag-chip" onclick="appendTagInput('modalTagsInput', '站点停靠')">+ 站点停靠</span>
           <span class="tag-chip" onclick="appendTagInput('modalTagsInput', '堆垛对位')">+ 堆垛对位</span>
           <span class="tag-chip" onclick="appendTagInput('modalTagsInput', '窄道测试')">+ 窄道测试</span>
           <span class="tag-chip" onclick="appendTagInput('modalTagsInput', '人工演示')">+ 人工演示</span>

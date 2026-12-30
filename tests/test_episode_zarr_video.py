@@ -22,12 +22,12 @@ from agv_data_loop.core.zarr_writer import read_zarr_array
 
 class TestEpisodeZarrAndVideo(unittest.TestCase):
     def test_multibatch_episode_skip_frames_faststart_and_validation(self) -> None:
-        cfg = AppConfig(vehicle_id="clamp_test_01", profile_name="unit_test")
+        cfg = AppConfig(vehicle_id="bus_test_01", profile_name="unit_test")
         cfg.cameras = [
-            CameraSpec(name="front_cam", width=64, height=48, fps=5),
-            CameraSpec(name="left_cam", width=64, height=48, fps=5),
+            CameraSpec(name="camera0", width=64, height=48, fps=5),
+            CameraSpec(name="camera1", width=64, height=48, fps=5),
         ]
-        cfg.lidars = [LidarSpec(name="main_lidar", max_points=500)]
+        cfg.lidars = [LidarSpec(name="middle_lidar", max_points=500)]
         cfg.alignment.rate_hz = 5.0
         cfg.alignment.flush_every_frames = 4  # Force multiple micro-batch flushes across 11 frames
         cfg.alignment.takeover_window_seconds = 0.6
@@ -38,11 +38,10 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             rec = ActiveEpisodeRecorder(cfg, episodes_root, operator_note="unit_run")
 
             stats = {
-                "front_cam": {"new": 0, "hold": 0, "skip": 0},
-                "left_cam": {"new": 0, "hold": 0, "skip": 0},
-                "main_lidar": {"new": 0, "hold": 0, "skip": 0},
+                "camera0": {"new": 0, "hold": 0, "skip": 0},
+                "camera1": {"new": 0, "hold": 0, "skip": 0},
+                "middle_lidar": {"new": 0, "hold": 0, "skip": 0},
                 "chassis": {"new": 0, "hold": 0, "skip": 0},
-                "arm": {"new": 0, "hold": 0, "skip": 0},
                 "imu": {"new": 0, "hold": 0, "skip": 0},
                 "rtk": {"new": 0, "hold": 0, "skip": 0},
                 "localization": {"new": 0, "hold": 0, "skip": 0},
@@ -53,24 +52,24 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             for k in range(total_frames):
                 ts = t0 + k * 0.2
                 rgb_front = np.full((48, 64, 3), fill_value=(k * 20) % 255, dtype=np.uint8)
-                # Intentionally simulate first 3 frames missing ("skip") on left_cam!
+                # Intentionally simulate first 3 frames missing ("skip") on camera1!
                 if k < 3:
                     left_val = AlignedSensorValue("skip", 0.0, 0.0, None)
-                    stats["left_cam"]["skip"] += 1
+                    stats["camera1"]["skip"] += 1
                 else:
                     left_val = AlignedSensorValue(
                         "new", ts, 0.0, np.full((48, 64, 3), 128, dtype=np.uint8)
                     )
-                    stats["left_cam"]["new"] += 1
+                    stats["camera1"]["new"] += 1
 
                 pts = np.full((10 + k, 4), float(k), dtype=np.float32)
                 frame = AlignedFrame(
                     slot_time=ts,
-                    anchor_source="front_cam",
+                    anchor_source="camera0",
                     sensors={
-                        "front_cam": AlignedSensorValue("new", ts, 0.0, rgb_front),
-                        "left_cam": left_val,
-                        "main_lidar": AlignedSensorValue("new", ts, 0.0, pts),
+                        "camera0": AlignedSensorValue("new", ts, 0.0, rgb_front),
+                        "camera1": left_val,
+                        "middle_lidar": AlignedSensorValue("new", ts, 0.0, pts),
                         "chassis": AlignedSensorValue(
                             "new",
                             ts,
@@ -80,13 +79,12 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
                                 "context": {"drive_mode": 0 if k >= 6 else 1, "e_stop": 0, "fault": 0},
                             },
                         ),
-                        "arm": AlignedSensorValue("new", ts, 0.0, np.ones((6,), dtype=np.float32)),
                         "imu": AlignedSensorValue("new", ts, 0.0, np.zeros((10,), dtype=np.float32)),
                         "rtk": AlignedSensorValue("new", ts, 0.0, np.zeros((10,), dtype=np.float32)),
                         "localization": AlignedSensorValue("new", ts, 0.0, np.zeros((5,), dtype=np.float32)),
                     },
                 )
-                for key in ("front_cam", "main_lidar", "chassis", "arm", "imu", "rtk", "localization"):
+                for key in ("camera0", "middle_lidar", "chassis", "imu", "rtk", "localization"):
                     stats[key]["new"] += 1
                 rec.record_aligned_frame(frame)
 
@@ -102,7 +100,7 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             self.assertTrue(report.valid, msg=str(report.errors))
 
             # Every camera video must strictly match T=11 frames and have moov before mdat
-            for cam_name in ("front_cam", "left_cam"):
+            for cam_name in ("camera0", "camera1"):
                 info = inspect_mp4_container(ep_dir / "videos" / f"{cam_name}.mp4")
                 self.assertTrue(info["valid"])
                 self.assertTrue(info["faststart"])
@@ -114,8 +112,8 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             self.assertEqual(ts_arr.shape, (total_frames,))
             self.assertTrue(np.all(np.diff(ts_arr) > 0))
 
-            llen = read_zarr_array(zdir / "lidars" / "main_lidar" / "lidar_len")
-            ldata = read_zarr_array(zdir / "lidars" / "main_lidar" / "lidar_data")
+            llen = read_zarr_array(zdir / "lidars" / "middle_lidar" / "lidar_len")
+            ldata = read_zarr_array(zdir / "lidars" / "middle_lidar" / "lidar_data")
             self.assertEqual(llen.tolist(), [10 + k for k in range(total_frames)])
             self.assertEqual(ldata.shape, (sum(10 + k for k in range(total_frames)), 4))
 
@@ -132,16 +130,15 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
 
     def test_raw_streams_high_rate_capture_and_split_continuity(self) -> None:
         """Dual-layer Zarr captures native 100Hz/150Hz streams without dropping or duplicating across splits."""
-        cfg = AppConfig(vehicle_id="clamp_raw_01", profile_name="unit_test")
-        cfg.cameras = [CameraSpec(name="front_cam", width=64, height=48, fps=10)]
-        cfg.lidars = [LidarSpec(name="main_lidar", max_points=256)]
+        cfg = AppConfig(vehicle_id="bus_raw_01", profile_name="unit_test")
+        cfg.cameras = [CameraSpec(name="camera0", width=64, height=48, fps=10)]
+        cfg.lidars = [LidarSpec(name="middle_lidar", max_points=256)]
         cfg.alignment.rate_hz = 10.0
         cfg.alignment.flush_every_frames = 4
         cfg.alignment.video_backend = "builtin_mp4"
 
         bufs = {
             "chassis": SensorRingBuffer("chassis", "can_chassis", maxlen=200),
-            "arm": SensorRingBuffer("arm", "can_arm", maxlen=200),
             "imu": SensorRingBuffer("imu", "can_imu", maxlen=200),
             "rtk": SensorRingBuffer("rtk", "can_rtk", maxlen=200),
             "localization": SensorRingBuffer("localization", "can_localization", maxlen=200),
@@ -155,7 +152,7 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             rec1 = ActiveEpisodeRecorder(cfg, episodes_root, state_buffers=bufs)
             stats = {
                 s: {"new": 0, "hold": 0, "skip": 0}
-                for s in ("front_cam", "main_lidar", "chassis", "arm", "imu", "rtk", "localization")
+                for s in ("camera0", "middle_lidar", "chassis", "imu", "rtk", "localization")
             }
 
             t0 = 1731742000.0
@@ -171,30 +168,28 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
                             "context": {"drive_mode": 1, "e_stop": 0, "fault": 0},
                         },
                     )
-                    bufs["arm"].push(ts_raw, np.full((6,), c_val, dtype=np.float32))
                     bufs["imu"].push(ts_raw, np.full((10,), c_val, dtype=np.float32))
                     bufs["rtk"].push(ts_raw, np.full((10,), c_val, dtype=np.float32))
 
                 ts = t0 + k * 0.1
                 frame = AlignedFrame(
                     slot_time=ts,
-                    anchor_source="front_cam",
+                    anchor_source="camera0",
                     sensors={
-                        "front_cam": AlignedSensorValue("new", ts, 0.0, np.zeros((48, 64, 3), dtype=np.uint8)),
-                        "main_lidar": AlignedSensorValue("new", ts, 0.0, np.ones((8, 4), dtype=np.float32)),
+                        "camera0": AlignedSensorValue("new", ts, 0.0, np.zeros((48, 64, 3), dtype=np.uint8)),
+                        "middle_lidar": AlignedSensorValue("new", ts, 0.0, np.ones((8, 4), dtype=np.float32)),
                         "chassis": AlignedSensorValue(
                             "new",
                             ts,
                             0.0,
                             {"vector": np.ones((5,), dtype=np.float32), "context": {"drive_mode": 1, "e_stop": 0, "fault": 0}},
                         ),
-                        "arm": AlignedSensorValue("new", ts, 0.0, np.ones((6,), dtype=np.float32)),
                         "imu": AlignedSensorValue("new", ts, 0.0, np.ones((10,), dtype=np.float32)),
                         "rtk": AlignedSensorValue("new", ts, 0.0, np.ones((10,), dtype=np.float32)),
                         "localization": AlignedSensorValue("skip", 0.0, 0.0, None),
                     },
                 )
-                for key in ("front_cam", "main_lidar", "chassis", "arm", "imu", "rtk"):
+                for key in ("camera0", "middle_lidar", "chassis", "imu", "rtk"):
                     stats[key]["new"] += 1
                 stats["localization"]["skip"] += 1
                 rec1.record_aligned_frame(frame)
@@ -227,12 +222,11 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             rec2.record_aligned_frame(
                 AlignedFrame(
                     slot_time=t0 + 0.5,
-                    anchor_source="front_cam",
+                    anchor_source="camera0",
                     sensors={
-                        "front_cam": AlignedSensorValue("new", t0 + 0.5, 0.0, np.zeros((48, 64, 3), dtype=np.uint8)),
-                        "main_lidar": AlignedSensorValue("new", t0 + 0.5, 0.0, np.ones((8, 4), dtype=np.float32)),
+                        "camera0": AlignedSensorValue("new", t0 + 0.5, 0.0, np.zeros((48, 64, 3), dtype=np.uint8)),
+                        "middle_lidar": AlignedSensorValue("new", t0 + 0.5, 0.0, np.ones((8, 4), dtype=np.float32)),
                         "chassis": AlignedSensorValue("new", t0 + 0.5, 0.0, np.ones((5,), dtype=np.float32)),
-                        "arm": AlignedSensorValue("skip", 0.0, 0.0, None),
                         "imu": AlignedSensorValue("skip", 0.0, 0.0, None),
                         "rtk": AlignedSensorValue("skip", 0.0, 0.0, None),
                         "localization": AlignedSensorValue("skip", 0.0, 0.0, None),
@@ -251,13 +245,13 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
         """Default raw_bmp writes bit-exact uncompressed BMPs at native resolution with T-frame lockstep."""
         import struct
 
-        cfg = AppConfig(vehicle_id="clamp_rawimg_01", profile_name="unit_test")
+        cfg = AppConfig(vehicle_id="bus_rawimg_01", profile_name="unit_test")
         # Deliberately set spec dims (64x48) different from incoming native frame (65x37, odd width tests 4B row padding)
         cfg.cameras = [
-            CameraSpec(name="front_cam", width=64, height=48, fps=10),
-            CameraSpec(name="left_cam", width=64, height=48, fps=10),
+            CameraSpec(name="camera0", width=64, height=48, fps=10),
+            CameraSpec(name="camera1", width=64, height=48, fps=10),
         ]
-        cfg.lidars = [LidarSpec(name="main_lidar", max_points=0)]
+        cfg.lidars = [LidarSpec(name="middle_lidar", max_points=0)]
         cfg.alignment.rate_hz = 10.0
         cfg.alignment.flush_every_frames = 4
         self.assertEqual(cfg.alignment.video_backend, "raw_bmp")
@@ -270,7 +264,7 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             rec = ActiveEpisodeRecorder(cfg, episodes_root, operator_note="raw_bmp_run")
             stats = {
                 s: {"new": 0, "hold": 0, "skip": 0}
-                for s in ("front_cam", "left_cam", "main_lidar", "chassis", "arm", "imu", "rtk", "localization")
+                for s in ("camera0", "camera1", "middle_lidar", "chassis", "imu", "rtk", "localization")
             }
 
             t0 = 1731743000.0
@@ -278,25 +272,24 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
                 ts = t0 + k * 0.1
                 if k == 0:
                     left_val = AlignedSensorValue("skip", 0.0, 0.0, None)
-                    stats["left_cam"]["skip"] += 1
+                    stats["camera1"]["skip"] += 1
                 else:
                     left_val = AlignedSensorValue("new", ts, 0.0, rgb)
-                    stats["left_cam"]["new"] += 1
+                    stats["camera1"]["new"] += 1
                 frame = AlignedFrame(
                     slot_time=ts,
-                    anchor_source="front_cam",
+                    anchor_source="camera0",
                     sensors={
-                        "front_cam": AlignedSensorValue("new", ts, 0.0, rgb),
-                        "left_cam": left_val,
-                        "main_lidar": AlignedSensorValue("new", ts, 0.0, np.ones((12, 4), dtype=np.float32)),
+                        "camera0": AlignedSensorValue("new", ts, 0.0, rgb),
+                        "camera1": left_val,
+                        "middle_lidar": AlignedSensorValue("new", ts, 0.0, np.ones((12, 4), dtype=np.float32)),
                         "chassis": AlignedSensorValue("new", ts, 0.0, np.zeros((5,), dtype=np.float32)),
-                        "arm": AlignedSensorValue("new", ts, 0.0, np.zeros((6,), dtype=np.float32)),
                         "imu": AlignedSensorValue("new", ts, 0.0, np.zeros((10,), dtype=np.float32)),
                         "rtk": AlignedSensorValue("new", ts, 0.0, np.zeros((10,), dtype=np.float32)),
                         "localization": AlignedSensorValue("new", ts, 0.0, np.zeros((5,), dtype=np.float32)),
                     },
                 )
-                for key in ("front_cam", "main_lidar", "chassis", "arm", "imu", "rtk", "localization"):
+                for key in ("camera0", "middle_lidar", "chassis", "imu", "rtk", "localization"):
                     stats[key]["new"] += 1
                 rec.record_aligned_frame(frame)
 
@@ -308,7 +301,7 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             ep_dir = Path(res["local_dir"])
             self.assertFalse((ep_dir / "videos").exists())
 
-            for cam_name in ("front_cam", "left_cam"):
+            for cam_name in ("camera0", "camera1"):
                 seq_dir = ep_dir / "images" / cam_name
                 info = inspect_image_sequence(seq_dir, image_format="bmp")
                 self.assertTrue(info["valid"], msg=str(info))
@@ -317,7 +310,7 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
                 self.assertEqual(info["height"], 37)
 
             # Bit-exact pixel check directly from BMP binary (no OpenCV dependency required)
-            bmp_bytes = (ep_dir / "images" / "front_cam" / "frame_000002.bmp").read_bytes()
+            bmp_bytes = (ep_dir / "images" / "camera0" / "frame_000002.bmp").read_bytes()
             self.assertEqual(bmp_bytes[:2], b"BM")
             pixel_off = struct.unpack_from("<I", bmp_bytes, 10)[0]
             w, h = struct.unpack_from("<ii", bmp_bytes, 18)
@@ -340,7 +333,7 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             self.assertIn('"valid": true', proc.stdout)
 
             # Deleting one frame must fail validation
-            (ep_dir / "images" / "front_cam" / "frame_000003.bmp").unlink()
+            (ep_dir / "images" / "camera0" / "frame_000003.bmp").unlink()
             bad_report = validate_episode(ep_dir)
             self.assertFalse(bad_report.valid)
 
@@ -394,58 +387,35 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
         preview_rgb = decode_ros_image_msg(img_msg, 320, 180)
         self.assertEqual(preview_rgb.shape, (180, 320, 3))
 
-        for prof in ("clamp_oldcar", "clamp_newcar", "demo_sim"):
+        for prof in ("bus_orin", "demo_sim"):
             pcfg = load_config(prof, apply_runtime_overrides=False)
             for lid in pcfg.lidars:
                 self.assertEqual(lid.max_points, 0)
-            if prof in ("clamp_oldcar", "clamp_newcar"):
+            if prof == "bus_orin":
                 self.assertEqual(pcfg.alignment.video_backend, "auto")
                 self.assertEqual(pcfg.alignment.video_width, 960)
                 self.assertEqual(pcfg.alignment.video_height, 540)
-                self.assertAlmostEqual(pcfg.alignment.keyframe_interval_s, 1.0, places=2)
-                front_lids = [lid for lid in pcfg.lidars if lid.name == "front_lidar"]
-                self.assertEqual(len(front_lids), 1)
-                self.assertTrue(front_lids[0].enabled)
-                self.assertEqual(front_lids[0].topic, "/front_points")
+                self.assertEqual(
+                    [l.name for l in pcfg.lidars],
+                    ["middle_lidar", "front_lidar", "back_lidar", "left_lidar", "right_lidar"],
+                )
+                self.assertEqual(pcfg.lidars[0].topic, "/rslidar/middle/rslidar_points")
             else:
                 self.assertEqual(pcfg.alignment.video_backend, "raw_bmp")
 
     def test_resized_mp4_1080p_keyframes_calibration_and_task_semantics(self) -> None:
-        """Verifies 960x540 MP4 + 1Hz 1080p keyframes + calibration.json + DecisionTask + manual/auto action_cmd."""
+        """Verifies 960x540 MP4 + 1Hz 1080p keyframes + calibration.json for the bus profile."""
         import json
-        import yaml
-        from agv_data_loop.collectors.perception_launcher import _select_camera_launch_cmd
-        from agv_data_loop.collectors.ros2_std_bridge import format_decision_task_instruction
 
         proj_root = Path(__file__).resolve().parent.parent
-        cam_3cam_yaml = yaml.safe_load(
-            (proj_root / "driver_ws" / "src" / "camera_dev" / "config" / "camera_dev_params_3cam.yaml").read_text(
-                encoding="utf-8"
-            )
-        )
-        self.assertEqual(int(cam_3cam_yaml.get("algorithm_hz", cam_3cam_yaml.get("algorothm_hz"))), 10)
-
-        cfg = load_config("clamp_newcar", apply_runtime_overrides=False)
-        cfg.cameras = [cfg.cameras[0]]  # front_cam 1920x1080
-        cfg.lidars = [cfg.lidars[0]]   # front_lidar
+        cfg = load_config("bus_orin", apply_runtime_overrides=False)
+        cfg.cameras = [cfg.cameras[0]]  # camera0 1920x1080
+        cfg.lidars = [cfg.lidars[0]]   # middle_lidar
         cfg.alignment.video_backend = "builtin_mp4"
         cfg.alignment.video_width = 960
         cfg.alignment.video_height = 540
         cfg.alignment.keyframe_interval_s = 1.0
         cfg.upload.auto_upload = False
-
-        # External workspace fallback must inject our bundled 10Hz config_file
-        with tempfile.TemporaryDirectory() as ext_tmp:
-            ext_install = Path(ext_tmp) / "Zcm_High_Lift_Agv" / "install"
-            ext_install.mkdir(parents=True)
-            launch_cmd = _select_camera_launch_cmd(cfg, ext_install, base_dir=proj_root)
-            self.assertIn("camera_dev_params_3cam.yaml", launch_cmd)
-
-        instr = format_decision_task_instruction(
-            {"task_type": "COMBINE_GRASP", "task_orientation": "horizontal", "task_count_mode": [3, 2]}
-        )
-        self.assertIn("横向", instr)
-        self.assertIn("3×2", instr)
 
         with tempfile.TemporaryDirectory() as tmp:
             episodes_root = Path(tmp) / "episodes"
@@ -454,13 +424,13 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
                 episodes_root,
                 base_dir=proj_root,
                 task_provider=lambda _t: {
-                    "latest_task": {"task_type": "SOURCE_GRASP", "task_count_mode": [3, 1]},
-                    "language_instruction": "从源垛纵向夹取 3×1 棉包",
+                    "latest_task": {"task_type": "LINE_DRIVE"},
+                    "language_instruction": "公交线路行驶任务",
                 },
             )
             stats = {
                 s: {"new": 0, "hold": 0, "skip": 0}
-                for s in ("front_cam", "front_lidar", "chassis", "arm", "action_cmd", "imu", "rtk", "localization")
+                for s in ("camera0", "middle_lidar", "chassis", "imu", "rtk", "localization")
             }
             native_1080p = np.full((1080, 1920, 3), 140, dtype=np.uint8)
             t0 = 1731750000.0
@@ -468,26 +438,15 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             for k in range(12):
                 ts = t0 + k * 0.1
                 is_auto = k < 6
-                cmd_val = (
-                    AlignedSensorValue(
-                        "new",
-                        ts,
-                        0.0,
-                        np.array([5.0, 0.8, 0.0, 3.0, 1.0, 0.5, 0.0, 0.0, 1.0, 1.05, 0.0, 0.0, 1.0], dtype=np.float32),
-                    )
-                    if is_auto
-                    else AlignedSensorValue("skip", 0.0, 0.0, None)
-                )
-                stats["action_cmd"]["new" if is_auto else "skip"] += 1
-                for key in ("front_cam", "front_lidar", "chassis", "arm", "imu", "rtk", "localization"):
+                for key in ("camera0", "middle_lidar", "chassis", "imu", "rtk", "localization"):
                     stats[key]["new"] += 1
                 rec.record_aligned_frame(
                     AlignedFrame(
                         slot_time=ts,
-                        anchor_source="front_cam",
+                        anchor_source="camera0",
                         sensors={
-                            "front_cam": AlignedSensorValue("new", ts, 0.0, native_1080p),
-                            "front_lidar": AlignedSensorValue("new", ts, 0.0, np.ones((16, 4), dtype=np.float32)),
+                            "camera0": AlignedSensorValue("new", ts, 0.0, native_1080p),
+                            "middle_lidar": AlignedSensorValue("new", ts, 0.0, np.ones((16, 4), dtype=np.float32)),
                             "chassis": AlignedSensorValue(
                                 "new",
                                 ts,
@@ -497,8 +456,6 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
                                     "context": {"drive_mode": 1 if is_auto else 0, "e_stop": 0, "fault": 0},
                                 },
                             ),
-                            "arm": AlignedSensorValue("new", ts, 0.0, np.zeros((6,), dtype=np.float32)),
-                            "action_cmd": cmd_val,
                             "imu": AlignedSensorValue("new", ts, 0.0, np.zeros((10,), dtype=np.float32)),
                             "rtk": AlignedSensorValue("new", ts, 0.0, np.zeros((10,), dtype=np.float32)),
                             "localization": AlignedSensorValue("new", ts, 0.0, np.zeros((5,), dtype=np.float32)),
@@ -512,19 +469,19 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
             self.assertEqual(res["valid_status"], "VALID", msg=str(res["valid_errors"]))
             ep_dir = Path(res["local_dir"])
             meta = json.loads((ep_dir / "metadata.json").read_text(encoding="utf-8"))
-            self.assertEqual(meta["language_instruction"], "从源垛纵向夹取 3×1 棉包")
-            self.assertEqual(meta["video_encoding"]["front_cam"]["width"], 960)
-            self.assertEqual(meta["video_encoding"]["front_cam"]["height"], 540)
+            self.assertEqual(meta["language_instruction"], "公交线路行驶任务")
+            self.assertEqual(meta["video_encoding"]["camera0"]["width"], 960)
+            self.assertEqual(meta["video_encoding"]["camera0"]["height"], 540)
             self.assertEqual(meta["keyframes"]["slots_sampled"], 2)
             self.assertEqual(meta["keyframes"]["images_written"], 2)
 
             kf_idx = json.loads((ep_dir / "keyframes" / "index.json").read_text(encoding="utf-8"))
-            self.assertEqual([e["frame_idx"] for e in kf_idx["cameras"]["front_cam"]], [0, 10])
-            self.assertEqual(kf_idx["cameras"]["front_cam"][0]["width"], 1920)
-            self.assertEqual(kf_idx["cameras"]["front_cam"][0]["height"], 1080)
+            self.assertEqual([e["frame_idx"] for e in kf_idx["cameras"]["camera0"]], [0, 10])
+            self.assertEqual(kf_idx["cameras"]["camera0"][0]["width"], 1920)
+            self.assertEqual(kf_idx["cameras"]["camera0"][0]["height"], 1080)
 
             calib = json.loads((ep_dir / "calibration.json").read_text(encoding="utf-8"))
-            f_cal = calib["cameras"]["front_cam"]
+            f_cal = calib["cameras"]["camera0"]
             self.assertEqual(f_cal["native_intrinsics"]["width"], 1920)
             self.assertEqual(f_cal["video_intrinsics"]["width"], 960)
             self.assertAlmostEqual(
@@ -532,13 +489,9 @@ class TestEpisodeZarrAndVideo(unittest.TestCase):
                 f_cal["native_intrinsics"]["fx"] * 0.5,
                 places=4,
             )
-            self.assertIn("extrinsic_from_front_lidar", f_cal)
-
-            cmd_arr = read_zarr_array(ep_dir / "data.zarr" / "action_cmd")
-            self.assertEqual(cmd_arr.shape, (12, 13))
-            self.assertTrue(np.all(cmd_arr[:6, 12] == 1.0))   # wire_enable == 1 during auto
-            self.assertTrue(np.all(cmd_arr[6:, 12] == 0.0))   # wire_enable == 0 during manual
-            self.assertFalse(np.isnan(cmd_arr).any())
+            self.assertAlmostEqual(float(f_cal["native_intrinsics"]["fx"]), 1216.93, places=2)
+            self.assertAlmostEqual(float(calib["lidar_rig"]["ppc_to_vehicle"]["x"]), 5.8, places=2)
+            self.assertIn("middle_lidar", calib["lidar_rig"]["mapping"])
 
 
 if __name__ == "__main__":

@@ -1,15 +1,15 @@
 # ============================================================================
-# LicTruck 矿卡实车 (Orin 域控) —— 独立数据闭环采集配置
+# 公交车实车 (Orin 域控) —— 独立数据闭环采集配置
 # 依据 2026-12-30 实车勘察结果适配：
 # - CAN0 @500k : 华测/星网宇达 GPS-INS 总线 (HuaCe_620.dbc 报文 0x31D/0x31E/0x31F/0x320~0x32C, Little-Endian)
-# - CAN1 @250k : 矿卡线控/底盘反馈总线 (NewZt_zhd_1005.dbc, 29-bit 扩展帧 0x0C01A5A7 / 0x0C02A5A7)
+# - CAN1 @250k : 公交车线控/底盘反馈总线 (NewZt_zhd_1005.dbc, 29-bit 扩展帧 0x0C01A5A7 / 0x0C02A5A7)
 # - 相机       : 4 路 GMSL ar0233yuv 1920x1080@30fps (/dev/video0~3, UYVY), V4L2 直采
 # - 激光雷达   : 5 路速腾 RoboSense (192.168.193.200~204 -> 本机 192.168.193.102, UDP 2200~2204 / DIFOP 3200~3204)
 #                RS80(中) + 4x RSBP(前/后/左/右), 由内置 driver_ws/rslidar_sdk (ROS2 Foxy) 解码后以 ROS2 话题订阅
 # - 存储       : eMMC 根分区仅 ~12G 可用，数据与代码目录均放 NVMe (/home/nvidia/work)
 # ============================================================================
-vehicle_id: "lic_truck_01"
-profile_name: "lictruck_orin"
+vehicle_id: "bus_01"
+profile_name: "bus_orin"
 ros2_rmw: "rmw_fastrtps_cpp"     # 本机仅安装 rmw_fastrtps_cpp (未安装 rmw_cyclonedds_cpp)
 ros2_prefer_best_effort: false
 perception_workspace_dir: ""
@@ -20,9 +20,7 @@ can_chassis:
   enabled: true
   channel: "can1"
   bitrate: 250000
-  protocol: "lictruck"          # NewZt_zhd_1005.dbc: Steer_Feedback / Drive_Feedback
-  fork_wheel_offset_mm: 330.0
-  clamp_base_mm: 610.0
+  protocol: "bus"               # NewZt_zhd_1005.dbc: Steer_Feedback / Drive_Feedback
   tolerance_ms: 100.0
 
 can_ins:
@@ -32,7 +30,7 @@ can_ins:
   protocol: "huace_ins_le"      # HuaCe_620.dbc Little-Endian (0x31D/0x31E/0x31F/0x320~0x32C)
   leap_seconds: 18.0
   compute_localization: true
-  world_origin_utm: [526733.0, 4316017.0, 0.0]   # LicTruck ConfigFile/yaml/base.yaml offset_x / offset_y
+  world_origin_utm: [526733.0, 4316017.0, 0.0]   # 实车地图原点 offset_x / offset_y
   lever_arm_offset_m: [0.0, 0.0]
   tolerance_ms: 100.0
 
@@ -140,7 +138,7 @@ alignment:
   video_backend: "auto"
   video_width: 960
   video_height: 540
-  keyframe_interval_s: 0.0
+  keyframe_interval_s: 1.0       # 每 1.0s 抽取 1920x1080 原画关键帧存 keyframes/，供算法训练标注
   lidar_dtype: "float16"
   enable_raw_streams: true
   enable_raw_can: true
