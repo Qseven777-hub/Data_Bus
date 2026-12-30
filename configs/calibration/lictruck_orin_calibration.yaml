@@ -1,0 +1,135 @@
+# ============================================================================
+# LicTruck 矿卡 (Orin 域控) 实车传感器布局与内外参快照
+# 数据来源 (2026-12-30 从实车 /home/nvidia/work/LicTruck 读取)：
+#   - 相机内参: LicTruck/src/camera_dev/config/camera_dev_params_0~3.yaml
+#   - 雷达外参: LicTruck/src/perception/lidarObstacleDetect/config/lidar_detection_track.yaml
+#   - 车体尺寸/map 原点: LicTruck/ConfigFile/yaml/base.yaml
+# 注意：LicTruck 配置中未提供相机-车体/相机-雷达外参标定，camera_extrinsics 留空。
+# ============================================================================
+vehicle_model: "lictruck_mining_truck"
+images_undistorted_by_driver: false
+
+vehicle_geometry:
+  wheelbase_m: 4.85
+  width_m: 2.43
+  length_m: 8.19
+  height_m: 3.185
+  rear_axle_to_front_m: 5.85
+  max_lat_acc_mps2: 0.3
+  max_lon_acc_mps2: 0.2
+  max_lon_dec_mps2: 0.2
+  min_turn_radius_m: 5.0
+  world_origin_utm: [526733.0, 4316017.0, 0.0]
+
+camera_intrinsics:
+  camera0:
+    device: "/dev/video0"
+    topic: "/camera0/color/image_raw"
+    width: 1920
+    height: 1080
+    fx: 1216.93
+    fy: 1157.37
+    cx: 906.616033
+    cy: 557.282953
+    dist_coeffs: [-0.477334, 0.219293, -0.004792, 0.006841, 0.0]
+  camera1:
+    device: "/dev/video1"
+    topic: "/camera1/color/image_raw"
+    width: 1920
+    height: 1080
+    fx: 579.296727
+    fy: 583.838384
+    cx: 915.096976
+    cy: 530.429706
+    dist_coeffs: [-0.171071, 0.017725, -0.000011, 0.001274, 0.0]
+  camera2:
+    device: "/dev/video2"
+    topic: "/camera2/color/image_raw"
+    width: 1920
+    height: 1080
+    fx: 553.302141
+    fy: 556.802515
+    cx: 914.239210
+    cy: 540.558004
+    dist_coeffs: [-0.172042, 0.018433, -0.001179, 0.000924, 0.0]
+  camera3:
+    device: "/dev/video3"
+    topic: "/camera3/color/image_raw"
+    width: 1920
+    height: 1080
+    fx: 593.330633
+    fy: 595.052364
+    cx: 919.287213
+    cy: 509.986105
+    dist_coeffs: [-0.187418, 0.022287, 0.001457, -0.000726, 0.0]
+
+# 雷达融合坐标系: ppc = middle (中间 RS80); cpc1=right, cpc2=left, cpc3=back, cpc4=front
+ppc_to_vehicle:
+  x: 5.8
+  y: 0.0
+  z: 2.45
+  roll: 0.04
+  pitch: 0.02
+  yaw: 1.65
+
+cpc1_to_ppc:      # right_lidar -> middle_lidar
+  x: -0.815951
+  y: 3.72046
+  z: -1.93737
+  roll: -1.63161
+  pitch: -1.20587
+  yaw: 1.57609
+
+cpc2_to_ppc:      # left_lidar -> middle_lidar
+  x: 1.39888
+  y: 3.85676
+  z: -1.89363
+  roll: 1.60132
+  pitch: -1.97398
+  yaw: 1.44157
+
+cpc3_to_ppc:      # back_lidar -> middle_lidar
+  x: 0.553435
+  y: 7.66673
+  z: -2.05
+  roll: 1.6
+  pitch: -0.345
+  yaw: 3.05048
+
+cpc4_to_ppc:      # front_lidar -> middle_lidar
+  x: 0.0
+  y: -0.45
+  z: -1.9
+  roll: 0.035
+  pitch: -2.92
+  yaw: 1.48
+
+lidar_rig:
+  parent_frame: "world_rs (middle_lidar)"
+  transform_angle_unit: "rad"
+  mapping:
+    middle_lidar: "/rslidar/middle/rslidar_points"
+    front_lidar: "/rslidar/front/rslidar_points"
+    back_lidar: "/rslidar/back/rslidar_points"
+    left_lidar: "/rslidar/left/rslidar_points"
+    right_lidar: "/rslidar/right/rslidar_points"
+  models:
+    middle_lidar: "RS80"
+    front_lidar: "RSBP"
+    back_lidar: "RSBP"
+    left_lidar: "RSBP"
+    right_lidar: "RSBP"
+  network:
+    host_ip: "192.168.193.102"
+    device_ips: ["192.168.193.200", "192.168.193.201", "192.168.193.202", "192.168.193.203", "192.168.193.204"]
+    msop_ports: [2200, 2201, 2202, 2203, 2204]
+    difop_ports: [3200, 3201, 3202, 3203, 3204]
+  pointcloud_encoding: "sensor_msgs/PointCloud2 x,y,z,intensity (float32, point_step=16), frame_id=world_rs"
+
+# LicTruck 源码与配置中未找到相机外参标定；如后续获得，按键名 camera0..3 填入 4x4 矩阵
+camera_extrinsics: {}
+extrinsics_notes: "lidar extrinsics from lidarObstacleDetect/lidar_detection_track.yaml; camera extrinsics not present in LicTruck configs; ConfigFile/yaml/perception.yaml cpc4 pitch=-2.932 (slightly differs from active lidarObstacleDetect -2.92)"
+
+arm_kinematics:
+  fork_wheel_offset_mm: 0.0
+  clamp_base_mm: 0.0

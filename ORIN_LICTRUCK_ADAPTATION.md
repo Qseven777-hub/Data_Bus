@@ -18,8 +18,8 @@
 
 ## 2. 系统卡顿/卡死根因与已做修复
 
-1. **USB WiFi 驱动 rtl8192cu 刷屏（主因）**：`wlan0` 绑定 `rtl8192cu/rtl_usb`，启动后持续刷 `rtl_usb: Pending RX skbuff queue full! (qlen: 64)`，每秒数十~数百条，导致 journald/rsyslog 写盘、D 状态 kworker 大量堆积，CPU0 软中断 90%+，最终 PAM/sshd 会话创建挂死、系统卡死。
-   - 修复：`/etc/modprobe.d/blacklist-rtl-usb-wifi.conf` 禁用 `rtl8192cu/rtl8xxxu/rtl_usb/rtl8192c_common/rtlwifi`。**该 USB WiFi 当前不可用**；如需 WiFi 请更换适配器（或移除该 blacklist 文件后重启）。
+1. **USB WiFi 驱动 rtl8192cu 刷屏（主因）**：`wlan0` 原先绑定 `rtl8192cu/rtl_usb`，启动后持续刷 `rtl_usb: Pending RX skbuff queue full! (qlen: 64)`，每秒数十~数百条，导致 journald/rsyslog 写盘、D 状态 kworker 大量堆积，CPU0 软中断 90%+，最终 PAM/sshd 会话创建挂死、系统卡死。
+   - 修复：`/etc/modprobe.d/blacklist-rtl-usb-wifi.conf` 仅禁用 `rtl8192cu/rtl_usb/rtl8192c_common/rtlwifi`，改由 **`rtl8xxxu`** 驱动同一块 RTL8192CU USB WiFi（`/etc/modules-load.d/rtl8xxxu.conf` 确保开机加载）。`rtl8xxxu` 工作稳定、无日志刷屏，`wlan0` 自动连上 `ZTE-SYC` 并可访问外网（为蒲公英提供联网）。
 2. **CAN1 波特率错误（次主因）**：`/etc/rc.local` 原先把 `can1` 配成 500k，而车辆 `LicTruck/one_click_star/can_up.sh` 明确规定 `can1=CAR @250k`。500k 下总线立即 error-passive，7 分钟产生 869 万次中断、TASKLET 软中断 30 亿次，CPU0 被拖死。
    - 修复：`/etc/rc.local` 的 `can1` 改为 `bitrate 250000`；修正 `LicTruck/one_click_star/can_up.sh` 中错误的 `ip link set down canX` 语法（改为 `ip link set canX down`）。修复后 can1 error=0，稳定接收 0x0C01A5A7 (~100Hz) 与 0x0C02A5A7 (~50Hz)。
 3. **5 路雷达 100Mbps UDP 流量无进程消费**：原状态 5 路雷达 MSOP 数据全发给 Orin，但无接收进程 → 每 7 分钟 5.37M 个 UDP NoPorts 包、eth0 RX ~100Mbps、NET_RX 软中断 912 万次。
@@ -39,7 +39,7 @@ bash start.sh --stop
 - 桌面已生成快捷方式：`~/Desktop/夹抱车数据采集.desktop`（双击打开 Web 采集界面）。
 - `lictruck_orin.yaml` 中 `auto_bringup_sensors: true`：服务启动后自动拉起 `rslidar_sdk`；Web 状态显示 4 组传感器全部就绪（底盘(线控)/惯导/4 相机/5 雷达）。
 - **未启用 systemd 开机自启**（避免与矿卡原有 LicTruck 自动运行脚本抢占雷达 UDP 端口）。如需开机自启：
-  `sudo cp /tmp/agv-data-loop.service /etc/systemd/system/agv-data-loop.service && sudo systemctl daemon-reload && sudo systemctl enable --now agv-data-loop`
+  `cd /home/nvidia/work/agv_data_loop && sudo bash deploy/install_jetson.sh --profile lictruck_orin --enable-service`
 - **注意**：不要同时运行 LicTruck 自带 `roslaunch rslidar_sdk start.launch`（ROS1，同样绑定 2200~2204，会与本工具内置雷达驱动冲突）；运行本采集工具前请确认未启动另一套 rslidar_sdk。
 
 ## 4. 验证记录
@@ -48,3 +48,23 @@ bash start.sh --stop
 - 10 秒实采冒烟测试：`lic_truck_01_20261230_171442_001`，10Hz，103 帧，136MB，`valid_status=VALID`，生成 4 路 `videos/camera0~3.mp4` + `data.zarr` + `raw_can`（can0 3027 帧 / can1 1672 帧）；5 路雷达在录制期间 10Hz 命中（RS80 144000 点/帧，RSBP 约 57600 点/帧）。
 - 控制台状态：readiness=ready；底盘(线控) 在线、IMU/RTK/localization 约 50Hz、相机 4/4 在线、雷达 5/5 在线（待机时按需订阅显示“节能待命”，录制时自动订阅）。
 - 系统状态：load ~4.5（8 核，含 5 雷达解码 + 4 相机 + WebUI），无异常 D 状态堆积，SSH 连续多会话正常。
+
+## 5. 实车传感器布局与标定快照
+
+- 已新增 `configs/calibration/lictruck_orin_calibration.yaml`（按实车 LicTruck 配置整理）：
+  - 4 路相机内参/畸变（camera0~3，1920x1080，bgr8）
+  - 5 路雷达外参：`ppc_to_vehicle`、`cpc1_to_ppc(right)`、`cpc2_to_ppc(left)`、`cpc3_to_ppc(back)`、`cpc4_to_ppc(front)`，角度单位 rad
+  - 车体几何（轴距 4.85m、宽 2.43m、长 8.19m、高 3.185m、后轴到车头 5.85m、地图原点 [526733,4316017]）
+  - 相机外参在 LicTruck 现有配置中缺失，`camera_extrinsics: {}` 并写入备注
+- `calibration_snapshot.py` 已扩展：episode 的 `calibration.json` 现在包含完整 `lidar_rig`（所有 `*_to_ppc/_to_vehicle`）、`vehicle_geometry`、`camera_extrinsics`、`extrinsics_notes`。
+
+## 6. ROS1 全量 rosbag 采集与蒲公英组网
+
+- 系统已安装 ROS1 Noetic，`LicTruck` 工作空间（`/home/nvidia/work/LicTruck/devel`）可直接运行：
+  - `roslaunch rslidar_sdk start.launch`（5 路雷达 ROS1 点云）
+  - `roslaunch localization gps.launch`（can0 GPS/INS → `/gps_imu`）
+  - `rosrun wirecontrol wirecontrol_sub.py`（can1 底盘反馈 → `/ToControl_msg` 等 7 个话题）
+  - 相机使用 `scripts/ros1_camera_pub4.py`（ROS1 V4L2 多相机节点，4 路 10Hz `/camera0~3/color/image_raw` + `camera_info`；原 `camera_dev` 因链接 OpenCV 4.5 缺失库且全局设备 ID 无法 4 路同跑）
+- 已录制全量 rosbag：`/home/nvidia/work/ros_bags/lictruck_full_20261230_173509.bag`（8.2s，2.3GB，12282 条，含 5 雷达 + 4 相机 + GPS/IMU + 线控反馈；本机副本 `/home/q/gqzl/Data_Bus/lictruck_vehicle_data/`）。
+- 蒲公英（pgyvpn）已配置：登录 UID `123824990:002`（昵称 Bus），组网 `Qseven_bus_data`，Orin 虚拟 IP `172.16.1.114`，笔记本 `172.16.2.197`；已验证可经 `172.16.1.114` 访问 Web(8088)/SSH，无需网线。`region=mainland`、`autologin=true`。
+- 注意：运行 `agv_data_loop` 内置 ROS2 `rslidar_sdk` 与运行 LicTruck ROS1 `rslidar_sdk` **二选一**（都占用 UDP 2200~2204）。

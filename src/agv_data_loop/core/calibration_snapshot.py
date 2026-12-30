@@ -177,6 +177,9 @@ def build_calibration_snapshot(cfg: AppConfig, base_dir: Optional[Path] = None) 
         }
         if cam.name in extrinsics:
             cam_entry["extrinsic_from_front_lidar"] = extrinsics[cam.name]
+        cam_ext_map = bundled_data.get("camera_extrinsics") or {}
+        if isinstance(cam_ext_map, dict) and cam.name in cam_ext_map:
+            cam_entry["extrinsic_to_vehicle"] = cam_ext_map[cam.name]
         cameras_calib[cam.name] = cam_entry
 
     arm_kin = dict(bundled_data.get("arm_kinematics") or {})
@@ -188,6 +191,18 @@ def build_calibration_snapshot(cfg: AppConfig, base_dir: Optional[Path] = None) 
     ppc_to_vehicle = live_cotton.get("ppc_to_vehicle") or bundled_data.get("ppc_to_vehicle") or {}
     cpc4_to_ppc = live_cotton.get("cpc4_to_ppc") or bundled_data.get("cpc4_to_ppc") or {}
 
+    lidar_rig: Dict[str, Any] = {
+        "ppc_to_vehicle": ppc_to_vehicle,
+        "cpc4_to_ppc": cpc4_to_ppc,
+    }
+    bundled_rig = bundled_data.get("lidar_rig") or {}
+    if isinstance(bundled_rig, dict):
+        lidar_rig.update(bundled_rig)
+    for key, val in bundled_data.items():
+        if isinstance(val, dict) and (key.endswith("_to_ppc") or key.endswith("_to_vehicle")):
+            lidar_rig.setdefault(key, val)
+    lidar_rig["enabled_lidars"] = [{"name": l.name, "topic": l.topic} for l in cfg.active_lidars()]
+
     return {
         "schema_version": "agv_calibration_v1",
         "captured_at": round(time.time(), 3),
@@ -197,11 +212,10 @@ def build_calibration_snapshot(cfg: AppConfig, base_dir: Optional[Path] = None) 
         "chassis_protocol": cfg.can_chassis.protocol,
         "source_files": source_files,
         "cameras": cameras_calib,
-        "lidar_rig": {
-            "ppc_to_vehicle": ppc_to_vehicle,
-            "cpc4_to_ppc": cpc4_to_ppc,
-            "enabled_lidars": [{"name": l.name, "topic": l.topic} for l in cfg.active_lidars()],
-        },
+        "lidar_rig": lidar_rig,
+        "vehicle_geometry": dict(bundled_data.get("vehicle_geometry") or {}),
+        "camera_extrinsics": dict(bundled_data.get("camera_extrinsics") or {}),
+        "extrinsics_notes": str(bundled_data.get("extrinsics_notes") or ""),
         "arm_kinematics": arm_kin,
         "ins_localization": {
             "world_origin_utm": list(cfg.can_ins.world_origin_utm),
